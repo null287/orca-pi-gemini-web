@@ -1,0 +1,114 @@
+{
+  "manifestVersion": 2,
+  "id": "pi-web-meter",
+  "name": "Pi Web Meter",
+  "version": "0.1.0",
+  "description": "查看 Gemini Web 五小时与周额度、切换账号和查看本机记录。",
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "quota-panel",
+        "title": "Gemini Web 额度",
+        "icon": "gauge",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "pi-web-meter",
+        "icon": "gauge",
+        "text": "Gemini Web …",
+        "tone": "neutral",
+        "alignment": "left",
+        "tooltip": "Gemini 网页端额度 · 点击打开额度面板",
+        "command": "pi-web-meter.openPanel"
+      }
+    ],
+    "commands": [
+      {
+        "id": "pi-web-meter.refresh",
+        "title": "Refresh Gemini Web Quota"
+      },
+      {
+        "id": "pi-web-meter.openPanel",
+        "title": "Open Gemini Web Quota Panel"
+      }
+    ],
+    "settings": [
+      {
+        "key": "pollIntervalMinutes",
+        "title": "自动刷新间隔（分钟）",
+        "type": "integer",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 60
+      },
+      {
+        "key": "displayMode",
+        "title": "状态栏显示",
+        "type": "string",
+        "enum": [
+          "remaining",
+          "used"
+        ],
+        "enumLabels": [
+          "剩余百分比",
+          "已用百分比"
+        ],
+        "default": "remaining"
+      },
+      {
+        "key": "barStyle",
+        "title": "底栏样式",
+        "type": "string",
+        "enum": [
+          "bar",
+          "compact",
+          "verbose"
+        ],
+        "enumLabels": [
+          "进度条（推荐）",
+          "紧凑百分比",
+          "完整文字"
+        ],
+        "default": "bar"
+      },
+      {
+        "key": "nodePath",
+        "title": "Node.js 可执行文件",
+        "description": "仅设置可信的 Node.js 绝对路径。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "projectRoot",
+        "title": "项目根目录",
+        "description": "包含 bridge 和 node_modules 的可信项目绝对路径。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "dataHome",
+        "title": "数据目录",
+        "description": "与 Pi 共用的独立数据目录绝对路径。",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  }
+}

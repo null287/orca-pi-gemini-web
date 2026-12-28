@@ -1,0 +1,25 @@
+{
+  "name": "orca-pi-gemini-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Gemini Web for Pi in Orca, with an account-aware quota meter",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "scripts": {
+    "setup": "node bin/setup.mjs",
+    "doctor": "node bin/doctor.mjs",
+    "accounts": "node bridge/accounts.mjs",
+    "test": "node --test --test-concurrency=1 \"test/*.mjs\"",
+    "pack": "python -I -B bin/release.py"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "mcp-gemini-app": "0.2.0"
+  },
+  "overrides": {
+    "semver": "7.8.6"
+  }
+}
