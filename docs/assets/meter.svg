@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="428" viewBox="0 0 1040 428" role="img" aria-labelledby="title desc">
+<title id="title">Pi Web Meter · 额度面板示意图</title>
+<desc id="desc">虚构账号一的五小时剩余额度为百分之八十，周剩余额度为百分之六十。示例展示状态栏、账号池、刷新和切换操作。</desc>
+<rect width="1040" height="428" rx="18" fill="#0c1426"/>
+<g font-family="Segoe UI,Microsoft YaHei,PingFang SC,sans-serif" font-size="19" fill="#eff5ff">
+<g transform="translate(38,39)">
+<text fill="#8ba5d6" font-family="Consolas,monospace" font-size="17" letter-spacing="2" y="14">01   /   STATUS BAR</text>
+<rect y="40" width="413" height="60" rx="9" fill="#1e2a42" stroke="#3d5075"/>
+<path d="M17 70h48" stroke="#6de6d4" stroke-width="6"/><path d="M65 70h12" stroke="#6de6d4" stroke-width="2"/>
+<text x="89" y="77" font-size="18" font-weight="600">Gemini Web #1  80% 5h · 60% 周 · 2/4</text>
+<path d="M344 86l5 26 7-8 10-1z" fill="#fff" stroke="#0c1426" stroke-width="2"/>
+<path d="M360 121h66q13 0 13-13V71h25m-9-9 9 9-9 9" fill="none" stroke="#7d93c2" stroke-width="2"/>
+<text y="174" font-size="34" font-weight="700">5h</text>
+<text x="112" y="174" font-size="22" fill="#c0cfe9">五小时窗口剩余额度</text>
+<path d="M0 198h410M0 273h410" stroke="#273753"/>
+<text y="249" font-size="29" font-weight="700">周</text>
+<text x="112" y="249" font-size="22" fill="#c0cfe9">本周窗口剩余额度</text>
+<text y="326" font-size="32" font-weight="700">2/4</text>
+<text x="112" y="326" font-size="22" fill="#c0cfe9">可用槽位 / 显示槽位</text>
+</g>
+<g transform="translate(526,24)">
+<rect width="490" height="380" rx="14" fill="#131f34" stroke="#394c70"/>
+<text x="22" y="41" font-size="24" font-weight="700">Gemini Web</text>
+<text x="463" y="39" text-anchor="end" font-size="16" fill="#9fb3d6">示例数据 · DEMO</text>
+<rect x="22" y="62" width="112" height="36" rx="7" fill="#53ead3"/>
+<text x="78" y="86" text-anchor="middle" fill="#0b2434" font-size="17" font-weight="700">立即刷新</text>
+<text x="154" y="86" fill="#bac9df" font-size="17">自动选号　　 显示已用</text>
+<text x="22" y="136" font-weight="600">账号池</text><text x="119" y="136" fill="#95a6c5">近期记录</text>
+<path d="M22 149h446" stroke="#354661"/><path d="M22 149h57" stroke="#68e7d3" stroke-width="3"/>
+<rect x="22" y="167" width="446" height="148" rx="9" fill="#1c304d" stroke="#445e84"/>
+<text x="40" y="197" font-weight="600">当前账号 #1 · PRO</text><text x="450" y="196" text-anchor="end" font-size="17" fill="#63ead6">可用</text>
+<text x="40" y="234">5 小时剩余 80%</text><text x="450" y="234" text-anchor="end" fill="#b4c6e4" font-size="16">16:00 重置</text>
+<rect x="40" y="244" width="410" height="7" rx="3" fill="#3b506c"/><rect x="40" y="244" width="328" height="7" rx="3" fill="#64ebd2"/>
+<text x="40" y="284">周额度剩余 60%</text><text x="450" y="284" text-anchor="end" fill="#b4c6e4" font-size="16">周四 09:00 重置</text>
+<rect x="40" y="294" width="410" height="7" rx="3" fill="#3b506c"/><rect x="40" y="294" width="246" height="7" rx="3" fill="#bfaaff"/>
+<text x="40" y="353">#2 · PRO</text><text x="148" y="353" fill="#63ead6" font-size="17">可用</text>
+<rect x="351" y="329" width="104" height="34" rx="6" fill="#223452" stroke="#455b7e"/>
+<text x="403" y="352" text-anchor="middle" font-size="17">切到此号</text>
+</g>
+</g>
+</svg>

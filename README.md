@@ -1,60 +1,112 @@
+<div align="center">
+
+<img src="docs/assets/cover.svg" width="100%" alt="Orca Pi Gemini Web 像素虎鲸和双额度条，数值为示例">
+
 # Orca Pi Gemini Web
 
-在 Orca 的 Pi 聊天里使用 Gemini 网页端账号，同时在桌面状态栏查看五小时和每周剩余额度。登录、对话和面板共用一份本地账号配置。
+**用 Gemini 网页账号在 Orca 里聊天，状态栏随时显示剩余额度。**
 
-**Windows 优先 · Node.js 24.15+ · Orca 1.4.324 · MIT**
+**简体中文** · [English](README.en.md)
+
+[![Orca 1.4.324](https://img.shields.io/badge/Orca-1.4.324-4358a8)](https://github.com/stablyai/orca/releases/tag/v1.4.324) [![Node.js 24.15+](https://img.shields.io/badge/Node.js-24.15%2B-15846f)](https://nodejs.org/en/download) [![MIT](https://img.shields.io/badge/License-MIT-2468ac)](LICENSE)
+
+[下载 ZIP](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip) · [让 Orca 帮你装](#让-orca-帮你装) · [手动安装](#手动安装) · [常见问题](#常见问题)
+
+</div>
+
+## 装好后能做什么
+
+在 Orca 新建 **Pi** 聊天，选择 **Gemini Auto、Neon 或 Helium**。用自己的 Gemini 网页账号登录，无需填写开发者 API Key。一个账号就能用，Pi 1.11.0 会随项目安装。
+
+点击底栏的 **Gemini Web**，就能查看五小时和每周余量、重置时间与近期记录。想换账号，可以选「切到此号」或「自动选号」。
+
+![额度面板操作示意图，展示五小时剩余 80%、周剩余 60%、两个可用槽位](docs/assets/meter.svg)
+
+*界面示意，使用虚构数据。图中的 2/4 表示显示了 4 个槽位，其中 2 个可用。最多支持 6 个槽位。* [查看面板用法](docs/panel.md)
+
+> [!IMPORTANT]
+> 这是基于 [mcp-gemini-app](https://github.com/ShawTim/gemini-app2api) 的非官方集成。Pi 能运行本机工具，对话、图片和工具结果可能发往网页服务。多账号切换时，完整上下文可能重发给另一个账号。第一次请在空白工作区只登录一个账号。详见[数据边界](SECURITY.md)。
+
+## 让 Orca 帮你装
+
+已有能操作本机的 Orca 智能体？把下面这段发给它。想自己操作，直接看[手动安装](#手动安装)。两条路线选一条即可。
 
 ```text
-Orca 聊天  →  Pi RPC  →  Gemini Web 提供方  →  mcp-gemini-app
-                               ↕                     ↕
-Orca 状态栏与面板  ←  本机额度缓存与账号选择       网页端服务
+请帮我在 Windows 安装 https://github.com/null287/orca-pi-gemini-web 。
+先读 README 和 SECURITY.md，检查 Orca、Node 和 npm。把源码放到固定的新目录，不覆盖已有项目。
+按 README 安装锁定依赖，运行 setup 和 doctor。不要查看我的凭据或读取账号缓存。
+遇到登录、接受条款、修改 Pi 命令和批准插件时，停下来告诉我在本机怎么做。
+不要代我同意，不要让我把授权链接、回调地址或完整日志发给你。
+我确认后，逐项指导我检查新 Pi 聊天、Auto 回包和底栏的两种额度，并告诉我如何恢复原配置。
 ```
 
-- 支持 Neon、Helium 和 Auto。前两种模型提供标准和高档，实际可用性取决于账号和服务端。
-- 额度条有进度条、紧凑和完整三种样式。打开面板可以切换已登录账号、刷新读数、查看重置时间与近期记录。
-- 一个账号即可使用。可选配置最多六个账号槽。**如果不希望消息跨账号发送，只登录一个账号。** 不要混用工作与个人账号。
-- 使用独立桌面插件时不用替换 Orca。需要「所有智能体」原生菜单的开发者另见[原生菜单补丁](native/README.md)。
+## 手动安装
 
-这是非官方集成，通过 [mcp-gemini-app](https://github.com/ShawTim/gemini-app2api) 使用网页端授权，不要求填写开发者 API Key。服务的登录规则、额度和模型可用性可能变化。请先确认你有权使用相应账号和服务。项目不提供账号或额外额度。
+以下步骤以 **Windows PowerShell、Orca 1.4.324 和 Node.js 24.x** 为例。普通安装不需要 Git、Python 或修改 Orca 源码。
 
-## 从空目录开始
+### 1. 下载并打开项目
 
-先安装支持 Pi 聊天和插件的 Orca 桌面版，确认终端里能运行 `orca --version`。使用 Node.js 24.15 或更新的 24.x 版本和 npm。用 PowerShell 进入解压后含 package.json 的目录，保留这个目录供日常使用。
+1. 准备好 [Orca 桌面版](https://github.com/stablyai/orca/releases/tag/v1.4.324) 和 [Node.js](https://nodejs.org/en/download)（选择 24.x，至少 24.15.0，含 npm）。打开一次 Orca。
+2. [下载项目 ZIP](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip)，右键选 **全部解压**。放在以后不会移动的目录。启动器和面板会持续使用这里的文件。
+3. 打开解压后的文件夹，直到能看到 **`package.json`** 和 **`bin`**。点文件资源管理器地址栏，输入 `powershell` 后回车。
 
-### 1. 准备独立环境
+在弹出的窗口依次执行。任一行报错，先看[常见问题](#常见问题)。
 
 ```powershell
 node --version
+npm.cmd --version
 orca --version
+Test-Path .\package.json
+```
+
+前三行应显示版本，最后一行应显示 `True`。接下来都用这个窗口。
+
+### 2. 生成启动器和面板
+
+```powershell
 npm.cmd ci --ignore-scripts
 npm.cmd run setup
 npm.cmd run doctor
 ```
 
-安装依赖只在当前项目生效，无需全局安装 Pi。setup 生成启动器和插件部署副本，打印本机用的路径和命令。它不会更改 Orca 设置、登录账号或自动批准插件。doctor 只查本机文件。
+看到检查项全为 `OK`，表示本地文件就绪。**保留 setup 打印的 `pi-web.cmd` 路径和两条插件命令**，第 4、5 步会用到。此时还没有登录，也没有更改 Orca 设置。
 
-### 2. 登录第一个账号
+<details>
+<summary>需要把账号和会话存在别处？在第 2 步之前配置</summary>
 
-先在浏览器中阅读适用的 Gemini 服务条款。下方命令中的 --accept-terms 授权连接器在登录时向 Google 提交接受条款的确认。只在你同意时运行。按终端提示打开授权页，仅在自己的电脑上完成回调。
+默认数据目录为 `$HOME\.orca-pi-web`。如需更换，请在任何项目命令前将 `ORCA_PI_WEB_HOME` 指向仓库外、仅本人可访问的绝对路径。新开终端管理账号时也要设置同一个值。请勿分享数据目录或生成的插件副本。
+
+</details>
+
+### 3. 用浏览器登录
+
+先在 [Gemini 网页端](https://gemini.google.com/) 阅读适用条款。以下命令里的 `--accept-terms` 会授权连接器在登录时向 Google 提交接受确认。**只有同意后才运行。**
 
 ```powershell
 npm.cmd run accounts -- login 1 --accept-terms
+```
+
+在本机浏览器打开终端给出的链接，选账号并完成授权。回到终端，确认出现 **槽位 #1 已登录**。不要把授权链接或回调地址发给别人。然后查一次额度。
+
+```powershell
 npm.cmd run accounts -- quota 1
 ```
 
-确认读数属于预期的账号槽。切勿把授权链接或完整终端输出发给他人。可以先运行 `npm.cmd run accounts -- status` 检查本地状态。更多操作见[账号管理](docs/accounts.md)。
+查看 `current` 和 `weekly` 中的 `remaining`。暂时没有读数时，先确认登录状态，稍后再刷新。
 
-### 3. 在 Orca 连接 Pi
+### 4. 把启动器填进 Orca
 
-1. 记下「设置 → 智能体 → Pi → 命令」的原值。修改这个字段会影响后续通过此入口启动的 Pi 会话。
-2. 填入 setup 打印的 **pi-web.cmd 绝对路径**。保留默认数据目录时，路径位于用户主目录的 `.orca-pi-web\integration`。
-3. 在空白测试工作区新开一个 Pi 聊天。用 `gemini-web/gemini-auto` 开始，或按账号能力选 `gemini-web/gemini-neon` 和 `gemini-web/gemini-helium`。使用无敏感内容的短句确认回包。
+![左侧复制 setup 输出的完整启动器路径，右侧粘贴到 Orca 的 Pi 命令栏，再选 Gemini Auto](docs/assets/launcher.svg)
 
-Pi 可以在当前用户权限下运行工具，工具结果和上下文可能发往网页服务。在启用前请阅读[数据边界](SECURITY.md)。这个启动器用于 Orca 的 RPC 模式，不接管系统的 pi 命令。
+1. 在 Orca 打开 **设置 → 智能体 → Pi → 命令**。先记下原值，方便恢复。
+2. 粘贴第 2 步输出的完整路径，末尾是 `pi-web.cmd`。图中的省略号仅作示意。不要填项目目录或 `npm.cmd run setup`。
+3. 在空白工作区**新建 Pi 聊天**，手动选 `gemini-web/gemini-auto`。发一句「请只回复 OK」，收到回复就说明聊天已接通。原来打开的会话不会自动切换。
 
-### 4. 装上额度条
+### 5. 装上额度条
 
-按 setup 打印的两条命令，先 `orca plugin check`，再 `orca plugin install`。使用默认数据目录时可以直接运行以下命令。
+用第 2 步打印的两条命令。默认数据目录下也可以逐行运行下面的命令。**请用生成的 `pi-web-meter` 目录**，源码里的 `quota-plugin` 还没有填入本机路径。
+
+插件以你的系统用户权限运行，`check` 也会在本机执行代码。请先审阅[插件代码](quota-plugin/src)和[权限说明](docs/panel.md)。
 
 ```powershell
 $plugin = Join-Path $HOME '.orca-pi-web\integration\pi-web-meter'
@@ -62,28 +114,48 @@ orca plugin check "$plugin"
 orca plugin install "$plugin" --environment local
 ```
 
-Orca 会要求审核本机可信工作进程的权限。确认代码、路径与授权范围后，按本机生成的指纹命令批准。不要复制其他人提供的指纹。启用后点击状态栏的 Gemini Web，确认面板、账号和两个时间窗口。插件使用说明见[额度面板](docs/panel.md)。
+首次看到 `approval_required`（退出码 3），说明 Orca 正在等待批准。核对来源、路径和权限，确认信任后，按**本机提示**重新执行带 `--approve` 的命令，保留 `--environment local`。不要使用别人的指纹。
 
-## 配置和排错
+启用插件后，点击工作区底栏的 **Gemini Web → 立即刷新**。看到当前槽位和两个额度窗口，安装就完成了。需要「所有智能体」里的原生菜单？那是[可选的源码补丁](native/README.md)，普通安装可以跳过。
 
-| 遇到的情况 | 建议处理 |
+## 常见问题
+
+| 现象 | 先做什么 |
 | --- | --- |
-| 模型列表为空 | 检查 Pi 命令是否指向新生成的文件。新开 Pi 聊天，确认 Node 版本和 doctor 结果。 |
-| 登录成功但指定模型不可用 | 查看账号权限与 Gemini 历史设置，先试 Auto。不要分享登录输出。 |
-| 面板提示路径未配置 | 应安装 setup 在数据目录生成的副本。检查插件设置里的 Node、项目和数据目录三个绝对路径。 |
-| Pi 能用，额度没有更新 | 先核对两个入口是否使用同一个数据目录，手动刷新并检查读数时间。缓存不代表实时余额。 |
-| 移动项目或升级 Node | 重新安装锁定依赖并运行 setup，在 Orca 重新指向启动器并更新插件副本和设置。 |
-| 需要代理 | 在启动 Orca 和命令行之前配置自己的网络环境。本项目没有预置代理地址。 |
+| 找不到 `node`、`npm.cmd` 或 `orca` | 安装后重新打开 PowerShell。用 `Get-Command node,npm.cmd,orca` 定位缺少的入口。 |
+| 找不到 package.json | 回到解压目录，再打开一层，直到 `Test-Path .\package.json` 返回 `True`。 |
+| 显示 `unsupported` 或找不到模型 | 启动器默认选 Neon。Free、Basic 账号先在新聊天里选 Auto。指定模型还受账号权限和历史设置影响。 |
+| 授权页关了，无法确认是否登录 | 执行 `npm.cmd run accounts -- status`。取消授权也可能正常退出，不要只看退出码。 |
+| 底栏没有出现 | 执行 `orca plugin list --environment local` 检查 Pi Web Meter 是否启用。也可从右侧栏打开面板。 |
+| 显示缓存或提示填写路径 | 核对安装的是生成副本。项目移动或 Node 升级后，重跑 setup，更新 Pi 命令和插件的三个路径。 |
+| 聊天正常，额度暂时缺失 | 点击「立即刷新」并核对更新时间。缓存和真实余量可能不同。若使用代理，确认 Orca 和终端网络环境一致。 |
 
-默认数据目录为 `~/.orca-pi-web`。若要改位置，在运行任何命令之前将 `ORCA_PI_WEB_HOME` 设为仓库外、仅本人可访问的绝对路径。每次从终端管理账号都要使用同一路径。生成的启动器和额度插件会记住该路径。
+## 工作原理
 
-## 退出与撤销
+```mermaid
+flowchart LR
+    A[Orca 聊天] --> B[Pi 扩展]
+    B --> C[本机账号池]
+    D[额度面板] --> C
+    C --> E[mcp-gemini-app]
+    E --> F[Gemini 网页服务]
+    C --> G[本机额度缓存]
+    G --> D
+```
 
-关闭相关 Pi 聊天，将 Pi 命令恢复为原值。在 Orca 的插件管理中停用 Pi Web Meter。确认不需要面板历史后再卸载。逐个退出账号，必要时在账号服务端撤销授权。保留需要的会话后再自行清理本地数据。删除源码目录不会注销账号。
+[账号与轮换](docs/accounts.md) · [面板与历史](docs/panel.md) · [模型与传输](docs/provider.md) · [原生菜单](native/README.md)
 
-## 开发
+## 如何恢复
 
-- [提供方和传输](docs/provider.md) · [隐私与报告](SECURITY.md) · [依赖与署名](NOTICE.md)
-- `npm.cmd test` 运行离线回归，包含真实 Pi RPC 的模型发现。测试不需要登录。独立面板使用 Orca 自带的检查工具。
-- `npm.cmd run pack` 使用 Python 3.11+ 按清单生成源码 ZIP 和校验文件。不要直接压缩开发目录或部署副本。
-- 开源许可见 [MIT](LICENSE)。本项目不包含个人指令、现有账号、桌面应用安装包、自动替换应用的维护器或第三方服务授权。
+关闭相关 Pi 聊天，把 **Pi → 命令** 恢复成原值，在插件管理中停用 Pi Web Meter。卸载会清除插件保存的历史，确认不再需要后再操作。
+
+需要退出第一个账号时，在项目目录运行 `npm.cmd run accounts -- logout 1 --force`。其他槽位按[账号说明](docs/accounts.md)逐一退出。删除源码不会注销账号，本地退出也不会删除云端历史。必要时在服务端撤销授权。
+
+<details>
+<summary>开发、离线检查与打包</summary>
+
+`npm.cmd test` 运行离线回归，包含真实 Pi RPC 的模型发现。使用 `orca plugin check quota-plugin` 和 `orca plugin test quota-plugin` 检查源码面板，无需登录。打包使用 Python 3.11+，执行 `npm.cmd run pack` 生成源码 ZIP 和校验文件。
+
+</details>
+
+[MIT 许可](LICENSE) · [上游与署名](NOTICE.md) · [隐私与报告](SECURITY.md)

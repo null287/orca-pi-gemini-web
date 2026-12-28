@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="300" viewBox="0 0 1040 300" role="img" aria-labelledby="t d">
+<title id="t">Copy the generated launcher path to the Pi command in Orca</title>
+<desc id="d">Use the full path that ends in pi-web.cmd, then start a new Pi chat and select Gemini Auto. Diagram only.</desc>
+<rect width="1040" height="300" rx="18" fill="#0c1426"/>
+<g font-family="Segoe UI, Microsoft YaHei, sans-serif" fill="#f4f7ff">
+<rect x="24" y="24" width="433" height="252" rx="12" fill="#070e1c" stroke="#34486d"/>
+<circle cx="50" cy="51" r="5" fill="#e78398"/><circle cx="68" cy="51" r="5" fill="#f4ce87"/><circle cx="86" cy="51" r="5" fill="#62dfca"/>
+<text x="115" y="57" font-size="18" fill="#c3d5f4">PowerShell</text>
+<g font-family="Consolas,monospace" font-size="20">
+<text x="46" y="101" fill="#8ba5d6">&gt; <tspan fill="#f4f7ff">npm.cmd run setup</tspan></text>
+<text x="46" y="146" fill="#97accc" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="17">Orca  →  设置  →  智能体  →  Pi  →  命令</text>
+<rect x="43" y="162" width="394" height="42" rx="6" fill="#173e48"/>
+<text x="54" y="189" fill="#78f3d8">…\integration\pi-web.cmd</text>
+</g>
+<text x="46" y="243" font-size="17" fill="#c3d5f4">复制整行绝对路径　/　Copy full path</text>
+<path d="M457 183H515V124H574m-12-12 12 12-12 12" fill="none" stroke="#6be5d1" stroke-width="3"/>
+<rect x="589" y="24" width="427" height="252" rx="12" fill="#152139" stroke="#34486d"/>
+<text x="613" y="61" font-size="21" font-weight="700">Orca　 /　 Pi</text>
+<text x="613" y="98" font-size="17" fill="#aabddb">命令　/　Command</text>
+<rect x="611" y="108" width="380" height="42" rx="7" fill="#0c1426" stroke="#68e7d3"/>
+<text x="623" y="135" font-family="Consolas,monospace" font-size="20">…\integration\pi-web.cmd</text>
+<text x="613" y="195" font-size="17" fill="#aabddb">新建 Pi 聊天　/　New Pi chat</text>
+<rect x="611" y="207" width="380" height="42" rx="7" fill="#263553"/>
+<text x="625" y="234" font-family="Consolas,monospace" font-size="20" fill="#e8e1ff">gemini-web/gemini-auto</text>
+<path d="M954 225l7 7 7-7" stroke="#bbb0f3" stroke-width="2" fill="none"/>
+</g></svg>

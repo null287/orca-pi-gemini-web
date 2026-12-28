@@ -7,7 +7,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = """
-.gitattributes .gitignore .npmrc LICENSE NOTICE.md README.md SECURITY.md
+.gitattributes .gitignore .npmrc LICENSE NOTICE.md README.md README.en.md SECURITY.md
+docs/assets/cover.svg docs/assets/launcher.svg docs/assets/meter.svg
 package.json package-lock.json
 bin/doctor.mjs bin/launch.mjs bin/setup.mjs bin/release.py
 lib/paths.mjs
