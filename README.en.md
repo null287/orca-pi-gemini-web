@@ -10,7 +10,7 @@
 
 [![Orca 1.4.324](https://img.shields.io/badge/Orca-1.4.324-4358a8)](https://github.com/stablyai/orca/releases/tag/v1.4.324) [![Node.js 24.15+](https://img.shields.io/badge/Node.js-24.15%2B-15846f)](https://nodejs.org/en/download) [![MIT](https://img.shields.io/badge/License-MIT-2468ac)](LICENSE)
 
-[Download ZIP](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip) · [Guided setup](#guided-setup) · [Manual setup](#manual-setup) · [Troubleshooting](#troubleshooting)
+[ZIP](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip) · [Guided setup](#guided-setup) · [Manual setup](#manual-setup) · [Help](#troubleshooting)
 
 </div>
 
