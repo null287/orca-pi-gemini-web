@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = """
 .gitattributes .gitignore .npmrc LICENSE NOTICE.md README.md README.en.md SECURITY.md
 docs/assets/cover.svg docs/assets/launcher.svg docs/assets/meter.svg
+INSTALL.md Install.cmd bin/portable-node.ps1 bin/install.mjs bin/connect.mjs test/installer.test.mjs
 package.json package-lock.json
 bin/doctor.mjs bin/launch.mjs bin/setup.mjs bin/release.py
 lib/paths.mjs

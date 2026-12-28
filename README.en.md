@@ -14,6 +14,8 @@
 
 </div>
 
+> **Quick install** — Ask Orca to install this repository, or extract the ZIP and double-click `Install.cmd`. [Installer guide for agents](INSTALL.md)
+
 Choose **Pi** in Orca and start with **Gemini Auto**. Neon and Helium are available on eligible accounts. Pi 1.11.0 installs locally with this project. You need one Gemini web account and no developer API key.
 
 ![Illustration of a quota panel with 80% left in the five-hour window, 60% for the week and 2 of 4 slots available](docs/assets/meter.svg)
@@ -25,16 +27,23 @@ Choose **Pi** in Orca and start with **Gemini Auto**. Neon and Helium are availa
 
 ## Guided setup
 
-Send the full request below to a local agent in Orca. The repository URL alone does not install the bridge. You still need to sign in and approve the plugin locally. Alternatively, follow the manual instructions below.
+On your Windows desktop, send this line to an Orca agent that can run local tools.
 
 ```text
-Help me install https://github.com/null287/orca-pi-gemini-web on Windows.
-Read README.en.md and SECURITY.md first. Check Orca, Node and npm. Use a new permanent folder.
-Install the locked packages, then run setup and doctor. Do not read credentials or account caches.
-Stop before sign-in, consent, changing the Pi command or approving plugins. Explain each local step.
-Never ask me to paste authorization links, callbacks or full logs into chat.
-Once I confirm, walk me through an Auto reply, both quota windows and how to undo setup.
+Install https://github.com/null287/orca-pi-gemini-web
 ```
+
+**For the installing agent** — Once the user requests installation, follow [INSTALL.md](INSTALL.md), review the downloaded source and run `Install.cmd --agent`. Hand off to the separate local wizard. If the user only shares a link with no intent, ask before installing. Do not approve permissions, accept terms or bring login data into chat.
+
+**Without an agent**, [download the ZIP](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip), extract it and double-click **`Install.cmd`** after reviewing the code. Choose one route. The Windows x64/ARM64 installer prepares its own copy, reuses or downloads Node.js, installs pinned dependencies and checks Pi and the meter offline. First setup requires internet access.
+
+| In the private window | What you do |
+| --- | --- |
+| 1. Sign in | Review Gemini terms. If you agree, type `y` and finish sign-in in the browser. |
+| 2. Connect Pi | Save your previous Pi command. Let the wizard copy the new path, paste it under **Settings → Agents → Pi → Command**, and press Enter. |
+| 3. Meter | Review the local permissions for Pi Web Meter. Approve only if you trust it. You can skip it. |
+
+Open a new Pi chat, choose **Gemini Auto**, verify a harmless reply and refresh the quota panel. `PREPARED` confirms local files only. See [recovery and rollback](INSTALL.md#状态和恢复--recovery) to resume. The manual steps below are an alternative.
 
 ## Manual setup
 
