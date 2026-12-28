@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/assets/cover.svg" width="100%" alt="Orca Pi Gemini Web 像素虎鲸和双额度条，数值为示例">
+<img src="docs/assets/cover.svg" width="100%" alt="Orca 像素虎鲸、Pi 和 Gemini 标志。用 Gemini 网页账号在 Orca 里聊天、查额度。读数为示例。">
 
 # Orca Pi Gemini Web
 
-**用 Gemini 网页账号在 Orca 里聊天，状态栏随时显示剩余额度。**
+**在 Orca 里用 Gemini 网页账号聊天，状态栏显示五小时和每周剩余额度。**<br>Chat with Gemini Web in Orca and see your 5‑hour and weekly quota in the status bar.
 
 **简体中文** · [English](README.en.md)
 
@@ -29,7 +29,7 @@
 
 ## 让 Orca 帮你装
 
-已有能操作本机的 Orca 智能体？把下面这段发给它。想自己操作，直接看[手动安装](#手动安装)。两条路线选一条即可。
+把下方整段发给能操作本机的 Orca 智能体。只粘贴仓库链接不会自动安装，登录和插件授权需要你在本机确认。想自己操作，直接看[手动安装](#手动安装)。两条路线选一条即可。
 
 ```text
 请帮我在 Windows 安装 https://github.com/null287/orca-pi-gemini-web 。

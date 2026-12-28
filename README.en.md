@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/assets/cover.svg" width="100%" alt="Orca Pi Gemini Web. A pixel orca above two example quota meters.">
+<img src="docs/assets/cover.svg" width="100%" alt="Orca, Pi and Gemini logos. Chat with Gemini Web in Orca and track your quota. Example readings.">
 
 # Orca Pi Gemini Web
 
-**Chat with your Gemini web account in Orca and see remaining quota in the status bar.**
+**Chat with Gemini Web in Orca and see your 5‑hour and weekly quota in the status bar.**<br>在 Orca 里用 Gemini 网页账号聊天，状态栏显示五小时和每周剩余额度。
 
 [简体中文](README.md) · **English**
 
@@ -25,7 +25,7 @@ Choose **Pi** in Orca and start with **Gemini Auto**. Neon and Helium are availa
 
 ## Guided setup
 
-If you have a local agent in Orca, send it the following request. Alternatively, follow the manual instructions below.
+Send the full request below to a local agent in Orca. The repository URL alone does not install the bridge. You still need to sign in and approve the plugin locally. Alternatively, follow the manual instructions below.
 
 ```text
 Help me install https://github.com/null287/orca-pi-gemini-web on Windows.
