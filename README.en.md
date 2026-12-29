@@ -33,7 +33,7 @@ On Mac or Windows, send this line to an Orca agent that can run local tools.
 Install https://github.com/null287/orca-pi-gemini-web for this project. Diagnose and adapt if needed.
 ```
 
-**For the installing agent** — Follow [INSTALL.md](INSTALL.md), review the pinned source, set `ORCA_PI_WEB_PROJECT` for the requested workspace and run `--check`. Then use `/bin/bash Install.command --agent` on macOS or `.\Install.cmd --agent` on Windows. If the user only shares a link with no intent, ask before installing. Do not approve permissions, accept terms or bring login data into chat.
+**For the installing agent** — Follow [INSTALL.md](INSTALL.md), review the downloaded source, set `ORCA_PI_WEB_PROJECT` for the requested workspace and run `--check` from that same copy. Then use `/bin/bash Install.command --agent` on macOS or `.\Install.cmd --agent` on Windows. If the user only shares a link with no intent, ask before installing. Do not approve permissions, accept terms or bring login data into chat.
 
 **Standalone terminal** · No Orca required. [Download the ZIP](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip), review the code and run the command in the extracted folder. Sign in, then use the Chat launcher. Without a project binding, terminal chat starts with tools disabled.
 

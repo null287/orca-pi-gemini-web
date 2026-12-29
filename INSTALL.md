@@ -32,21 +32,18 @@ Run in the extracted folder. Use `--agent` for desktop setup or `--terminal` for
 
 ## 获取源码 · Fetch for review
 
-本节供已获安装授权的本机智能体使用。先定位用户指明的目标项目，再下载到独立目录，勿在项目内装依赖。下面两段按系统二选一。下载后先检查同一提交的 `SECURITY.md`、平台入口、`bin/`、依赖锁及插件权限，然后才运行。用户已指定可信提交时，直接使用该提交。避免把远程脚本直接传给命令解释器。
+本节供已获安装授权的本机智能体使用。先定位用户指明的目标项目，再下载到独立目录，勿在项目内装依赖。下面两段按系统二选一。直接下载 ZIP，无需 GitHub API 或令牌。记录 SHA-256 后，审阅解压目录里的 `SECURITY.md`、平台入口、`bin/`、依赖锁及插件权限，再从同一副本运行，不重新下载。校验值仅用于识别文件。用户已指定可信提交时，直接使用该提交。避免把远程脚本直接传给命令解释器。
 
 ### macOS
 
 ```bash
 repo=null287/orca-pi-gemini-web
 work=$(mktemp -d) || exit 1
-curl -fsSL "https://api.github.com/repos/$repo/commits/main" -o "$work/version.json" || exit 1
-sha=$(/usr/bin/plutil -extract sha raw "$work/version.json") || exit 1
-printf '%s\n' "$sha" | grep -Eq '^[0-9a-f]{40}$' || exit 1
-curl -fsSL "https://codeload.github.com/$repo/zip/$sha" -o "$work/source.zip" || exit 1
-ditto -x -k "$work/source.zip" "$work"
-project="$work/orca-pi-gemini-web-$sha"
+curl -q -fsSL --proto '=https' "https://codeload.github.com/$repo/zip/refs/heads/main" -o "$work/source.zip" || exit 1
+shasum -a 256 < "$work/source.zip" || exit 1
+ditto -x -k "$work/source.zip" "$work" || exit 1
+project="$work/orca-pi-gemini-web-main"
 test -f "$project/Install.command" || exit 1
-printf '%s\n' "$sha"
 ```
 
 ### Windows PowerShell
@@ -55,17 +52,17 @@ printf '%s\n' "$sha"
 $ErrorActionPreference = 'Stop'
 if ($env:ORCA_CLI_CWD -or -not $env:LOCALAPPDATA) { throw 'Use a local Windows desktop' }
 $repo = 'null287/orca-pi-gemini-web'
-$sha = (Invoke-RestMethod "https://api.github.com/repos/$repo/commits/main" -Headers @{ 'User-Agent' = 'OrcaPiWeb-Setup' }).sha
-if ($sha -notmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve the version' }
 $work = Join-Path $env:TEMP ('orca-web-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 $zip = Join-Path $work 'source.zip'
-Invoke-WebRequest -UseBasicParsing -Uri "https://codeload.github.com/$repo/zip/$sha" -OutFile $zip
+Invoke-WebRequest -UseBasicParsing -Uri "https://codeload.github.com/$repo/zip/refs/heads/main" -OutFile $zip
+$hasher = [Security.Cryptography.SHA256]::Create()
+try { [BitConverter]::ToString($hasher.ComputeHash([IO.File]::ReadAllBytes($zip))).Replace('-','') }
+finally { $hasher.Dispose() }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory($zip, $work)
-$project = Join-Path $work "orca-pi-gemini-web-$sha"
+$project = Join-Path $work "orca-pi-gemini-web-main"
 if (!(Test-Path -LiteralPath (Join-Path $project 'Install.cmd') -PathType Leaf)) { throw 'Missing installer' }
-Write-Output $sha
 ```
 
 ## Adapt
