@@ -14,7 +14,9 @@
 
 </div>
 
-> **快速安装**　把链接和「帮我安装」发给 Orca，或解压后双击 `Install.cmd`。[一键安装指南](INSTALL.md) · [Setup for agents](INSTALL.md)
+> **Mac 和 Windows 一键安装**　把链接发给 Orca，说明「帮我装到当前项目」。[安装指南](INSTALL.md) · [遇到问题时按项目适配](INSTALL.md#adapt)
+>
+> [下载 ZIP](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip) 后全部解压。Mac 双击 **Install.command**，Windows 双击 **Install.cmd**。
 
 ## 装好后能做什么
 
@@ -31,15 +33,23 @@
 
 ## 让 Orca 帮你装
 
-在 **Windows 本机** 打开 Orca，把下面一行发给能操作本机的智能体。已经在聊安装时，直接发仓库链接即可。新对话建议带上「帮我安装」，让智能体知道你想做什么。
+在 Mac 或 Windows 打开 Orca，把下面一行发给能操作本机的智能体。已经在聊安装时，直接发仓库链接即可。
 
 ```text
-帮我安装 https://github.com/null287/orca-pi-gemini-web
+请为当前项目安装 https://github.com/null287/orca-pi-gemini-web ，遇到兼容问题请按安装指南适配。
 ```
 
-**给执行安装的智能体**　收到明确安装请求后，按 [INSTALL.md](INSTALL.md) 核对源码并执行 `Install.cmd --agent`，在独立本机窗口交接。仅收到网址且意图不明时，先确认是否安装。不要代替用户同意条款、批准权限或在聊天中展示本机登录信息。
+**给执行安装的智能体**　收到安装请求后，按 [INSTALL.md](INSTALL.md) 核对源码，确认目标项目并设置 `ORCA_PI_WEB_PROJECT`。先运行 `--check`，再用对应系统的 `--agent` 打开独立窗口。仅收到网址且意图不明时，先确认是否安装。不要代替用户同意条款、批准权限或在聊天中展示本机登录信息。
 
-**不想用智能体？** [下载 ZIP](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip)，全部解压，双击 **`Install.cmd`**。这条路和上面选一条就够了。支持 x64 和 ARM64，首次需要网络。请先确认信任项目代码。
+**只想在终端聊天？** 无需安装 Orca。在解压目录运行下表中的终端安装命令，登录后用 Chat 启动器。没有绑定项目时，终端聊天默认关闭本机工具。
+
+| 使用方式 | Mac · Intel / Apple Silicon | Windows · x64 / ARM64 |
+| --- | --- | --- |
+| 终端安装 | `/bin/bash Install.command --terminal` | `.\Install.cmd --terminal` |
+| 以后打开 | `Chat.command` | `Chat.cmd` |
+| 检查环境 | `/bin/bash Install.command --check` | `.\Install.cmd --check` |
+
+首次需要网络。请先确认信任项目代码。
 
 安装器自动准备独立目录、Node.js、Pi 和额度插件，完成离线检查。无需 Git、Python 或全局 Pi，不会替换 Orca。接下来只在本机确认这三件事。
 
@@ -55,7 +65,7 @@
 
 ## 手动安装
 
-以下步骤以 **Windows PowerShell、Orca 1.4.324 和 Node.js 24.x** 为例。普通安装不需要 Git、Python 或修改 Orca 源码。
+Mac 可在解压目录运行 `/bin/bash Install.command`，详见[终端安装和故障处理](INSTALL.md#adapt)。以下手动步骤以 **Windows PowerShell、Orca 1.4.324 和 Node.js 24.x** 为例。普通安装不需要 Git、Python 或修改 Orca 源码。
 
 ### 1. 下载并打开项目
 

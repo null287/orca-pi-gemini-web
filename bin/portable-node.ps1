@@ -29,6 +29,16 @@ if (Test-Path -LiteralPath $target) {
     if (($exe.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $receipt.archive -ne $digest -or (Get-BridgeDigest $exe.FullName) -ne $receipt.node) {
         throw 'Unexpected runtime in the target. No files replaced.'
     }
+    foreach ($sub in 'node_modules','node_modules\npm','node_modules\npm\bin') {
+        Confirm-Directory (Join-Path $target $sub)
+    }
+    $entry = Get-Item -LiteralPath (Join-Path $target 'node_modules\npm\bin\npm-cli.js')
+    if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        ($receipt.npm -and (Get-BridgeDigest $entry.FullName) -ne $receipt.npm)) {
+        throw 'Unexpected npm entry. Use a clean runtime. No files replaced.'
+    }
+    $version = & $exe.FullName $entry.FullName --version
+    if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid npm installation.' }
     exit 0
 }
 $temp = Join-Path $base ('tmp-' + [guid]::NewGuid().ToString('N'))
@@ -42,7 +52,7 @@ $source = Join-Path $temp $zipName
 Confirm-Directory $source
 $exePath = Join-Path $source 'node.exe'
 if (!(Test-Path -LiteralPath (Join-Path $source 'node_modules\npm\bin\npm-cli.js') -PathType Leaf)) { throw 'Missing npm.' }
-@{archive=$digest;node=(Get-BridgeDigest $exePath)} | ConvertTo-Json | Set-Content -Encoding ASCII -LiteralPath (Join-Path $source 'bridge-runtime.json')
+@{archive=$digest;node=(Get-BridgeDigest $exePath);npm=(Get-BridgeDigest (Join-Path $source 'node_modules\npm\bin\npm-cli.js'))} | ConvertTo-Json | Set-Content -Encoding ASCII -LiteralPath (Join-Path $source 'bridge-runtime.json')
 [IO.Directory]::Move($source, $target)
 Remove-Item -LiteralPath $zip
 [IO.Directory]::Delete($temp, $false)

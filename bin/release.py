@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = """
 .gitattributes .gitignore .npmrc LICENSE NOTICE.md README.md README.en.md SECURITY.md
 docs/assets/cover.svg docs/assets/launcher.svg docs/assets/meter.svg
-INSTALL.md Install.cmd bin/portable-node.ps1 bin/install.mjs bin/connect.mjs test/installer.test.mjs
+INSTALL.md Install.cmd Install.command bin/portable-node.ps1 bin/install.mjs bin/connect.mjs test/installer.test.mjs
 package.json package-lock.json
 bin/doctor.mjs bin/launch.mjs bin/setup.mjs bin/release.py
 lib/paths.mjs
@@ -77,7 +77,7 @@ def main():
         for name, data in files.items():
             info = zipfile.ZipInfo(f"{stem}/{name}", (2026, 1, 1, 0, 0, 0))
             info.create_system = 3
-            info.external_attr = 0o100644 << 16
+            info.external_attr = (0o100755 if name == "Install.command" else 0o100644) << 16
             archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
     with zipfile.ZipFile(path) as archive:
         if archive.testzip() or len(archive.namelist()) != len(files):

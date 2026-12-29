@@ -16,6 +16,8 @@ function validateSession(value) {
     throw Error('Reopen the session in its original workspace')
 }
 export function launchArgs(args) {
+  const interactive = args[0]==='--terminal'
+  if (interactive) args=args.slice(1)
   if (args.length === 1 && ['-v','--version'].includes(args[0])) return ['--version']
   const flags = new Map(), forward = []
   const owned = ['--mode','--provider','--model','--thinking','--session','--fork']
@@ -23,6 +25,8 @@ export function launchArgs(args) {
   const single = ['--no-mcp','--no-tools','--no-session','--no-extensions','--no-skills','--no-approve','--no-context-files','--no-prompt-templates','--no-themes','--offline','--list-models','--help']
   for (let i=0; i<args.length; i++) {
     const key = args[i] === '-m' ? '--model' : args[i]
+    if (interactive && !['--model','--thinking','--no-tools','--no-session','--help','--list-models'].includes(key))
+      throw Error('Chat only accepts model, thinking, no-tools and no-session options')
     if (single.includes(key)) { forward.push(key); continue }
     if (!owned.includes(key) && !paired.includes(key)) throw Error('Unsupported Pi option')
     const value = args[++i]
@@ -32,10 +36,10 @@ export function launchArgs(args) {
     flags.set(key,value)
     if (key==='--session' || key==='--fork') { validateSession(value); forward.push(key,value) }
   }
-  if (flags.get('--mode')!=='rpc' && !forward.includes('--list-models') && !forward.includes('--help'))
+  if (!interactive && flags.get('--mode')!=='rpc' && !forward.includes('--list-models') && !forward.includes('--help'))
     throw Error('Start via Orca Pi RPC')
   if ((flags.get('--provider') || 'gemini-web') !== 'gemini-web') throw Error('Use gemini-web')
-  const model = (flags.get('--model') || 'gemini-neon').replace(/^gemini-web\//,'')
+  const model = (flags.get('--model') || (interactive?'gemini-auto':'gemini-neon')).replace(/^gemini-web\//,'')
   const match = /^(gemini-(?:neon|helium|auto))(?::(low|high|off))?$/.exec(model)
   if (!match) throw Error('Unknown web model')
   const level = match[1]==='gemini-auto' ? 'off' : flags.get('--thinking') || match[2] || 'high'
@@ -44,11 +48,12 @@ export function launchArgs(args) {
     '--offline','--no-approve','--no-extensions','--no-mcp','--no-skills','--no-context-files',
     '--no-prompt-templates','--no-themes','--extension',join(root,'bridge','index.mjs')]
   if (flags.has('--mode')) argv.push('--mode','rpc')
+  if(interactive && !process.env.ORCA_PI_WEB_CHAT_DIR && !forward.includes('--no-tools')) forward.push('--no-tools')
   if (!forward.includes('--no-tools') && !forward.includes('--tools') && !forward.includes('-t'))
     argv.push('--tools', process.platform==='win32' ? '+powershell,+grep,+find,+ls' : '+grep,+find,+ls')
   // Orca maintains these extensions in the default Pi home. The web provider
   // uses a separate agent directory, so include only the named integrations.
-  if (!forward.includes('--no-extensions')) {
+  if (!interactive && !forward.includes('--no-extensions')) {
     for (const file of ['orca-agent-status.ts','orca-prefill.ts','orca-titlebar-spinner.ts']) {
       const path = join(homedir(),'.pi','agent','extensions',file)
       if (existsSync(path) && lstatSync(path).isFile() && !forward.includes(path)) argv.push('--extension',path)
@@ -66,7 +71,17 @@ export function prepareEnv(env) {
 if (import.meta.main) {
   if (!existsSync(piCli)) throw Error('Run npm ci --ignore-scripts first')
   ensureHome()
-  process.argv = [process.execPath,piCli,...launchArgs(process.argv.slice(2))]
+  const args=process.argv.slice(2)
+  if (args[0]==='--terminal' && !args.some(x=>['--version','--help','--list-models','-v'].includes(x))) {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error('Open Chat in an interactive terminal')
+    const project=process.env.ORCA_PI_WEB_CHAT_DIR
+    if (project) {
+      if (!isAbsolute(project)) throw Error('Expected absolute project path')
+      process.chdir(project)
+    }
+    console.log('Pi · Gemini Web   |   工作目录 / Working directory:', process.cwd())
+  }
+  process.argv = [process.execPath,piCli,...launchArgs(args)]
   prepareEnv(process.env)
   await import(pathToFileURL(piCli).href)
 }

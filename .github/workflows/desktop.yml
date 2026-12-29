@@ -1,0 +1,82 @@
+name: Verify desktop installers
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  install:
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Get this public commit without credentials
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:GITHUB_REPOSITORY
+          $sha = $env:GITHUB_SHA
+          $archive = Join-Path $env:RUNNER_TEMP 'bridge.zip'
+          Invoke-WebRequest "https://codeload.github.com/$repo/zip/$sha" -OutFile $archive
+          $source = Join-Path $env:RUNNER_TEMP 'source'
+          [IO.Compression.ZipFile]::ExtractToDirectory($archive,$source)
+          $repoDir = (Get-ChildItem -LiteralPath $source -Directory | Select-Object -First 1).FullName
+          $project = Join-Path $env:RUNNER_TEMP 'Sample project'
+          [void][IO.Directory]::CreateDirectory($project)
+          "SOURCE=$repoDir" >> $env:GITHUB_ENV
+          "ORCA_PI_WEB_PROJECT=$project" >> $env:GITHUB_ENV
+          "ORCA_PI_WEB_HOME=$env:RUNNER_TEMP/BridgeData" >> $env:GITHUB_ENV
+      - name: macOS terminal, RPC discovery and repeat install
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -eu
+          cd "$SOURCE"
+          /bin/bash -n Install.command
+          /bin/bash Install.command --terminal-only
+          /bin/bash Install.command --terminal-only
+          "$ORCA_PI_WEB_HOME/integration/Chat.command" --version
+          "$ORCA_PI_WEB_HOME/integration/pi-web" --version
+          "$ORCA_PI_WEB_HOME/integration/Chat.command" --list-models | grep gemini-auto
+          test -x "$ORCA_PI_WEB_HOME/integration/Login.command"
+          test ! -e "$ORCA_PI_WEB_HOME/auth/auth.json"
+          test -z "$(ls -A "$ORCA_PI_WEB_PROJECT")"
+      - name: Windows terminal, RPC discovery and repeat install
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:SOURCE
+          foreach ($i in 1,2) {
+            & .\Install.cmd --terminal-only
+            if ($LASTEXITCODE) { throw "setup failed" }
+          }
+          foreach ($f in 'Chat.cmd','pi-web.cmd') {
+            & "$env:ORCA_PI_WEB_HOME\integration\$f" --version
+            if ($LASTEXITCODE) { throw "launcher failed" }
+          }
+          $models = & "$env:ORCA_PI_WEB_HOME\integration\Chat.cmd" --list-models
+          if ($LASTEXITCODE -or !($models -match 'gemini-auto')) { throw "missing provider" }
+          if (Test-Path "$env:ORCA_PI_WEB_HOME/auth/auth.json") { throw "unexpected auth" }
+          if (Get-ChildItem -LiteralPath $env:ORCA_PI_WEB_PROJECT -Force) { throw "modified workspace" }
+      - name: Check desktop integration with the official Orca Mac CLI
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          if [ "$(uname -m)" = arm64 ]; then
+            archive=Orca-1.4.324-arm64-mac.zip
+            hash=72c3ca861edbde112128a5a7702ac51e7fe55503ac4985c99a82a58391961216
+          else
+            archive=Orca-1.4.324-mac.zip
+            hash=c68ac2308824c41ae7838bd3c1e8b039d7ea29e1afc00fb4a37fff9366c12b6d
+          fi
+          curl -fsSL --retry 2 --proto '=https' -o orca.zip "https://github.com/stablyai/orca/releases/download/v1.4.324/$archive"
+          echo "$hash  orca.zip" | shasum -a 256 -c -
+          ditto -x -k orca.zip desktop
+          export ORCA_CLI_COMMAND="$RUNNER_TEMP/desktop/Orca.app/Contents/Resources/bin/orca"
+          "$ORCA_CLI_COMMAND" --version
+          cd "$SOURCE"
+          /bin/bash Install.command --prepare
+          /bin/bash Install.command --check

@@ -1,11 +1,13 @@
-// Entry for the Windows launcher. Never import user extensions or open auth in prepare mode.
+// Local installation only. Preparation never opens a login or accepts permissions.
+import {homedir} from 'node:os'
 import {spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   realpathSync, renameSync, writeFileSync, rmdirSync} from 'node:fs'
-import {dirname, join, relative, isAbsolute, delimiter} from 'node:path'
+import {dirname, join, isAbsolute, delimiter, basename} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {home, root} from '../lib/paths.mjs'
+import {home, root, projectID, projectPath, assertSeparate} from '../lib/paths.mjs'
+const win=process.platform==='win32'
 
 const files = [
   'package.json','package-lock.json','.npmrc','SECURITY.md','LICENSE','NOTICE.md',
@@ -37,7 +39,7 @@ function checkInputs(base) {
 }
 function tree(folder) {
   safeFolder(folder)
-  return Object.fromEntries(readdirSync(folder).sort().map(name=>{
+  return Object.fromEntries(readdirSync(folder).filter(n=>n!=='.DS_Store').sort().map(name=>{
     const p=join(folder,name)
     return [name,stat(p).isDirectory()?tree(p):digest(plainFile(p))]
   }))
@@ -62,6 +64,27 @@ export function program(name) {
   }
   return dirs.map(d=>join(d,name)).find(p=>stat(p)?.isFile())
 }
+export function findOrca() {
+  if(win) return program('orca.exe')
+  const cli=process.env.ORCA_CLI_COMMAND
+  const candidates=[
+    cli && isAbsolute(cli) && basename(cli)==='orca' ? cli : null,
+    '/Applications/Orca.app/Contents/Resources/bin/orca',
+    join(homedir(),'Applications/Orca.app/Contents/Resources/bin/orca'),
+    '/usr/local/bin/orca','/opt/homebrew/bin/orca',program('orca')
+  ]
+  for(const p of candidates) {
+    if(!p || !existsSync(p))continue
+    const info=stat(realpathSync(p))
+    if(info?.isFile() && (info.mode & 0o111))return p
+  }
+}
+export function findNpm(node=process.execPath) {
+  return [join(dirname(node),'node_modules/npm/bin/npm-cli.js'),
+    join(dirname(node),'../lib/node_modules/npm/bin/npm-cli.js'),
+    ...(!win && program('npm')?[realpathSync(program('npm'))]:[])]
+    .find(f=>basename(f)==='npm-cli.js' && existsSync(f))
+}
 function run(file,args,cwd,task,env=process.env) {
   const res=spawnSync(file,args,{cwd,env,windowsHide:true,stdio:['ignore','pipe','pipe'],
     encoding:'utf8',timeout:task==='npm ci'?1800000:150000,maxBuffer:4194304})
@@ -71,7 +94,18 @@ function run(file,args,cwd,task,env=process.env) {
   }
   return res.stdout
 }
-function generateCommand(target,script) {
+function generateCommand(target,script,terminalOnly=false) {
+  const option=terminalOnly?' --terminal-only':''
+  if(!win) {
+    const sh=s=>"'"+s.replaceAll("'","'\\''")+"'"
+    const lines=['#!/bin/sh','unset NODE_OPTIONS NODE_PATH',
+      'export ORCA_PI_WEB_HOME='+sh(home),
+      'export PATH='+sh(dirname(process.execPath))+':"$PATH"',
+      sh(process.execPath)+' '+sh(script)+option,'rc=$?',
+      'if [ -t 0 ]; then printf "\\nPress Return to close / 按回车关闭 "; read -r answer; fi','exit "$rc"','']
+    writeFileSync(target,lines.join('\n'),{flag:'wx',mode:0o700})
+    return
+  }
   const quote=x=>{
     need(!/["\r\n]/.test(x),'Unsafe launch path')
     return '"'+x.replaceAll('%','%%')+'"'
@@ -79,23 +113,28 @@ function generateCommand(target,script) {
   writeFileSync(target,[
     '@echo off','setlocal DisableDelayedExpansion','chcp 65001 >nul','set "NODE_OPTIONS="','set "NODE_PATH="',
     'set "ORCA_PI_WEB_HOME='+home.replaceAll('%','%%')+'"',
-    quote(process.execPath)+' '+quote(script),'set "RC=%ERRORLEVEL%"','pause','exit /b %RC%',''
+    quote(process.execPath)+' '+quote(script)+option,'set "RC=%ERRORLEVEL%"','pause','exit /b %RC%',''
   ].join('\r\n'),{flag:'wx'})
 }
-export function prepare(orca) {
+export function prepare(orca,{terminalOnly=false}={}) {
   need(!process.env.ORCA_CLI_CWD,'Use a local Orca terminal / 请在 Orca 本机终端运行')
-  const relation=relative(root,home)
-  need(relation && (isAbsolute(relation)||/^\.\.(?:[\\/]|$)/.test(relation)),'Keep the data folder outside the checkout / 数据目录须独立')
-  need(!/["\r\n]/.test(home),'Invalid home')
-  need(orca,'Open Orca Desktop and check its CLI / 请先打开 Orca 并确认命令行可用')
-  run(orca,['--version'],root,'Orca CLI')
-  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js')
-  need(existsSync(npm),'Missing npm')
+  assertSeparate(home,root,projectPath())
+  if(projectPath()) {
+    process.env.ORCA_PI_WEB_PROJECT=projectPath()
+  }
+  need(!/["\r\n]/.test(home),'INVALID_HOME')
+  if(!terminalOnly){
+    need(orca,'ORCA_MISSING: open Orca Desktop / 找不到 Orca。可选择 --terminal 或参考 INSTALL.md')
+    run(orca,['--version'],root,'Orca CLI')
+  }
+  const npm=findNpm()
+  need(npm,'NPM_MISSING')
   validateLock(...['package.json','package-lock.json'].map(f=>JSON.parse(plainFile(join(root,f)))))
   const id=checkInputs(root)
   const app=join(home,'app'), out=join(home,'integration'), receipt=join(home,'installation.json')
   mkdirSync(home,{recursive:true,mode:0o700})
   safeFolder(home)
+  assertSeparate(home,root,projectPath())
   const lock=join(home,'.installing')
   need(!stat(lock),'Another setup may be running / 安装锁存在，见 INSTALL.md')
   mkdirSync(lock)
@@ -104,8 +143,9 @@ export function prepare(orca) {
     const conflict='An existing installation differs. No overwrite / 已有配置不同，未覆盖。See INSTALL.md.'
     if (stat(receipt)) {
       const saved=JSON.parse(plainFile(receipt))
-      need(saved.id===id && saved.node===node && checkInputs(app)===id &&
+      need(saved.id===id && saved.node===node && saved.project===projectID() && checkInputs(app)===id &&
         digest(JSON.stringify(tree(out)))===saved.integration,conflict)
+      if (!terminalOnly) run(orca,['plugin','check',join(out,'pi-web-meter'),'--json'],app,'Orca plugin check')
       console.log('Using existing installation / 复用已验证的安装')
     } else {
       need(!stat(app) && !stat(out),conflict)
@@ -121,6 +161,7 @@ export function prepare(orca) {
         if (/^(SystemRoot|windir|ComSpec|PATH|PATHEXT|TEMP|TMP|USERPROFILE|HOME|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|LANG|TZ|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|ProgramFiles|ProgramData)$/i.test(k)) env[k]=v
       }
       env.npm_config_userconfig=join(stage,'.npmrc')
+      env.PATH=[dirname(node),env.PATH||env.Path||''].join(delimiter)
       run(node,[npm,'ci','--ignore-scripts','--prefer-offline','--no-fund','--no-audit','--registry=https://registry.npmjs.org/'],stage,'npm ci',env)
       need(checkInputs(stage)===id,'Project files changed')
       console.log('2/3  Checking Pi RPC offline / 离线验证三种模型')
@@ -129,11 +170,12 @@ export function prepare(orca) {
       renameSync(stage,app)
       try {
         run(node,['bin/setup.mjs'],app,'setup')
-        generateCommand(join(out,'Connect.cmd'),join(app,'bin','connect.mjs'))
+        generateCommand(join(out,win?'Connect.cmd':'Connect.command'),join(app,'bin','connect.mjs'))
+        generateCommand(join(out,win?'Login.cmd':'Login.command'),join(app,'bin','connect.mjs'),true)
         run(node,['bin/doctor.mjs'],app,'doctor')
-        run(orca,['plugin','check',join(out,'pi-web-meter'),'--json'],app,'Orca plugin check')
+        if(!terminalOnly) run(orca,['plugin','check',join(out,'pi-web-meter'),'--json'],app,'Orca plugin check')
         const tmp=join(lock,'receipt.tmp')
-        writeFileSync(tmp,JSON.stringify({id,node,integration:digest(JSON.stringify(tree(out)))}),{flag:'wx',mode:0o600})
+        writeFileSync(tmp,JSON.stringify({id,node,project:projectID(),integration:digest(JSON.stringify(tree(out)))}),{flag:'wx',mode:0o600})
         need(!stat(receipt),conflict)
         renameSync(tmp,receipt)
       } catch (e) {
@@ -151,18 +193,49 @@ export function prepare(orca) {
   } finally { rmdirSync(lock) }
 }
 
+export function diagnose() {
+  assertSeparate(home,root,projectPath())
+  const orca=findOrca()
+  const receipt=join(home,'installation.json')
+  let installation='empty'
+  if(stat(receipt)){
+    try {
+      const saved=JSON.parse(plainFile(receipt))
+      installation=saved.id===checkInputs(root)&&saved.project===projectID()&&saved.node===process.execPath&&
+        saved.id===checkInputs(join(home,'app'))&&saved.integration===digest(JSON.stringify(tree(join(home,'integration'))))
+        ?'matching':'conflict'
+    } catch { installation='conflict' }
+  } else if(stat(join(home,'app')) || stat(join(home,'integration'))) installation='unmanaged'
+  const next=process.env.ORCA_CLI_CWD?'LOCAL_SHELL_REQUIRED':
+    stat(join(home,'.installing'))?'CHECK_LOCK':
+    !findNpm()?'NPM_MISSING':
+    ['conflict','unmanaged'].includes(installation)?'USE_SEPARATE_HOME':
+    !orca?'ORCA_MISSING':'READY_TO_PREPARE'
+  return {platform:process.platform,arch:process.arch,node:process.versions.node,
+    orcaFound:!!orca,projectScoped:!!projectPath(),installation,next}
+}
 if (import.meta.main) {
   try {
     const [mode,...extra]=process.argv.slice(2)
-    need(process.platform==='win32' && !extra.length && ['--prepare','--guided','--agent'].includes(mode),'Use Install.cmd on Windows')
-    const {app,out}=prepare(program('orca.exe'))
+    need(['win32','darwin'].includes(process.platform) && !extra.length &&
+      ['--prepare','--guided','--agent','--terminal','--terminal-only','--check'].includes(mode),'Use Install.cmd or Install.command')
+    if(mode==='--check') {
+      const report=diagnose()
+      console.log(JSON.stringify(report))
+      process.exit(report.next==='READY_TO_PREPARE'?0:2)
+    }
+    const terminalOnly=mode==='--terminal'||mode==='--terminal-only'
+    const {app,out}=prepare(terminalOnly?undefined:findOrca(),{terminalOnly})
     console.log('PREPARED | Files ready only / 文件就绪。登录、Pi 命令、插件仍需确认。')
-    if (mode==='--agent') {
+    if (mode==='--agent'||mode==='--terminal') {
       // OAuth and approvals belong to a separate, visible desktop terminal.
-      const shell=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
-      run(shell,['-NoProfile','-NonInteractive','-Command',
-        "$ErrorActionPreference='Stop'; Start-Process -FilePath $env:BRIDGE_CONNECT -WorkingDirectory $env:BRIDGE_FOLDER -WindowStyle Normal"],
-        out,'Connect.cmd',{...process.env,BRIDGE_CONNECT:join(out,'Connect.cmd'),BRIDGE_FOLDER:out})
+      const entry=join(out,(terminalOnly?'Login':'Connect')+(win?'.cmd':'.command'))
+      if(win) {
+        const shell=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
+        run(shell,['-NoProfile','-NonInteractive','-Command',
+          "$ErrorActionPreference='Stop'; Start-Process -FilePath $env:BRIDGE_CONNECT -WorkingDirectory $env:BRIDGE_FOLDER -WindowStyle Normal"],
+          out,'Start local wizard',{...process.env,BRIDGE_CONNECT:entry,BRIDGE_FOLDER:out})
+      } else run('/usr/bin/open',['-a','Terminal',entry],out,'Open Terminal')
       console.log('HANDOFF | Continue in the separate local window / 请在本机新窗口继续。')
     } else if (mode==='--guided') {
       const {connect}=await import(pathToFileURL(join(app,'bin','connect.mjs')).href)
@@ -170,6 +243,7 @@ if (import.meta.main) {
     }
   } catch (err) {
     console.error(err.code?'Setup stopped / 安装停止。'+err.code+' · INSTALL.md':err.message)
+    console.error('https://github.com/null287/orca-pi-gemini-web/blob/main/INSTALL.md#adapt')
     process.exitCode=1
   }
 }

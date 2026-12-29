@@ -14,7 +14,7 @@
 
 </div>
 
-> **Quick install** — Ask Orca to install this repository, or extract the ZIP and double-click `Install.cmd`. [Installer guide for agents](INSTALL.md)
+> **Mac & Windows** · Ask Orca to install this link for your project. Or extract the ZIP and open **Install.command** on Mac or **Install.cmd** on Windows. [Installer guide](INSTALL.md) · [Adapt to this workspace](INSTALL.md#adapt)
 
 Choose **Pi** in Orca and start with **Gemini Auto**. Neon and Helium are available on eligible accounts. Pi 1.11.0 installs locally with this project. You need one Gemini web account and no developer API key.
 
@@ -27,15 +27,21 @@ Choose **Pi** in Orca and start with **Gemini Auto**. Neon and Helium are availa
 
 ## Guided setup
 
-On your Windows desktop, send this line to an Orca agent that can run local tools.
+On Mac or Windows, send this line to an Orca agent that can run local tools.
 
 ```text
-Install https://github.com/null287/orca-pi-gemini-web
+Install https://github.com/null287/orca-pi-gemini-web for this project. Diagnose and adapt if needed.
 ```
 
-**For the installing agent** — Once the user requests installation, follow [INSTALL.md](INSTALL.md), review the downloaded source and run `Install.cmd --agent`. Hand off to the separate local wizard. If the user only shares a link with no intent, ask before installing. Do not approve permissions, accept terms or bring login data into chat.
+**For the installing agent** — Follow [INSTALL.md](INSTALL.md), review the pinned source, set `ORCA_PI_WEB_PROJECT` for the requested workspace and run `--check`. Then use `/bin/bash Install.command --agent` on macOS or `.\Install.cmd --agent` on Windows. If the user only shares a link with no intent, ask before installing. Do not approve permissions, accept terms or bring login data into chat.
 
-**Without an agent**, [download the ZIP](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip), extract it and double-click **`Install.cmd`** after reviewing the code. Choose one route. The Windows x64/ARM64 installer prepares its own copy, reuses or downloads Node.js, installs pinned dependencies and checks Pi and the meter offline. First setup requires internet access.
+**Standalone terminal** · No Orca required. [Download the ZIP](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip), review the code and run the command in the extracted folder. Sign in, then use the Chat launcher. Without a project binding, terminal chat starts with tools disabled.
+
+| | macOS · Intel / Apple Silicon | Windows · x64 / ARM64 |
+| --- | --- | --- |
+| Terminal install | `/bin/bash Install.command --terminal` | `.\Install.cmd --terminal` |
+| Start Pi | `Chat.command` | `Chat.cmd` |
+| Check | `/bin/bash Install.command --check` | `.\Install.cmd --check` |
 
 | In the private window | What you do |
 | --- | --- |
@@ -47,7 +53,7 @@ Open a new Pi chat, choose **Gemini Auto**, verify a harmless reply and refresh 
 
 ## Manual setup
 
-The instructions below target Windows PowerShell, Orca 1.4.324 and Node 24.x. Git and Python are optional for normal use.
+On Mac run `/bin/bash Install.command` in the extracted directory. The steps below target Windows PowerShell, Orca 1.4.324 and Node 24.x. Git and Python are optional for normal use.
 
 ### 1. Download and open the folder
 

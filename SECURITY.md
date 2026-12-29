@@ -2,7 +2,9 @@
 
 ## 运行前
 
-Windows 安装器只在明确请求后使用。请核对来源和提交，再阅读 `Install.cmd`、`bin/portable-node.ps1`、`bin/install.mjs` 和 `bin/connect.mjs`。它使用 npm 锁定依赖并禁用安装脚本，检查阶段仍会在当前用户权限下执行项目的 Pi 扩展和插件面板。首次安装需要从 GitHub、npm 以及按需从 nodejs.org 获取文件。请不要将下载的脚本直接通过管道交给命令解释器执行。
+Mac 和 Windows 安装器只在明确请求后使用。请核对来源和提交，再阅读 `Install.command`、`Install.cmd`、`bin/portable-node.ps1`、`bin/install.mjs` 和 `bin/connect.mjs`。它使用 npm 锁定依赖并禁用安装脚本，检查阶段仍会在当前用户权限下执行项目的 Pi 扩展和插件面板。首次安装需要从 GitHub、npm 以及按需从 nodejs.org 获取文件。请不要将下载的脚本直接通过管道交给命令解释器执行。
+
+指定项目目录后，Chat 启动器在本机保留该路径并开启工具。工作目录不是沙箱。未指定项目时，独立 Chat 默认关闭工具。Orca 的 Pi 命令和额度插件是宿主设置，不能自动隔离多份配置。
 
 向导只在本机交互终端处理授权。不接受来自管道的确认。若不愿同意 Gemini 条款或安装面板，可选 `N`。同意复制启动器路径会更改剪贴板。不会修改系统 PATH、全局 Pi 或自动覆盖已有的 Pi 命令。详见 [安装与恢复](INSTALL.md)。
 
@@ -24,7 +26,7 @@ Windows 安装器只在明确请求后使用。请核对来源和提交，再阅
 | `integration/` | 带本机绝对路径的启动器和插件部署副本 |
 | Orca 自己的数据目录 | 桌面会话、插件设置、额度历史和可能的日志 |
 | 向导生成的 `app/` 与 `installation.json` | 程序、依赖、本机 Node 路径和安装校验记录 |
-| `%LOCALAPPDATA%\OrcaPiWeb` | 按需准备的便携版 Node 和下载校验记录 |
+| `~/Library/Caches/OrcaPiWeb` (Mac) 或 `%LOCALAPPDATA%\OrcaPiWeb` (Windows) | 按需准备的便携版 Node 和下载校验记录 |
 
 除 Orca 自有目录和便携版 Node 外，上述位置相对于独立数据目录。不要把该目录放进源码、云同步盘或多人共享位置。Windows 上请检查文件夹访问控制。安装插件后也不要公开已生成的清单。不要截取登录弹窗、回调地址、账号详情或本机路径。账号识别摘要仍应视为敏感信息。
 

@@ -18,6 +18,7 @@ check('Pi RPC',()=>existsSync(piCli))
 check('Gemini connector',()=>existsSync(cli))
 check('Bridge modules',()=>['quota','accounts','index','pool'].every(x=>existsSync(join(root,'bridge',x+'.mjs'))))
 check('Pi launcher',()=>existsSync(join(home,'integration',process.platform==='win32'?'pi-web.cmd':'pi-web')))
+check('Terminal launcher',()=>existsSync(join(home,'integration',process.platform==='win32'?'Chat.cmd':'Chat.command')))
 check('Local quota panel',()=>{
   const m = read(join(home,'integration','pi-web-meter','orca-plugin.json'))
   const settings = Object.fromEntries(m.contributes.settings.map(s=>[s.key,s.default]))
