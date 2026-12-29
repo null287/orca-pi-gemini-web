@@ -2,17 +2,20 @@ import {join, relative, isAbsolute} from 'node:path'
 import {readFileSync, lstatSync, realpathSync, existsSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {pathToFileURL} from 'node:url'
-import {home, root, piCli, ensureHome} from '../lib/paths.mjs'
+import {home, root, piCli, ensureHome, physicalPath} from '../lib/paths.mjs'
 
 const agent = join(home,'agent')
 const sessions = join(agent,'sessions')
-function validateSession(value) {
+function inside(base, value) {
+  const rel = relative(realpathSync(base),physicalPath(value))
+  return !isAbsolute(rel) && !/^\.\.(?:[\\/]|$)/.test(rel)
+}
+function validateSession(value, directory) {
   const f = lstatSync(value)
-  const rel = relative(realpathSync(sessions),realpathSync(value))
   if (!value.endsWith('.jsonl') || !f.isFile() || f.nlink !== 1 ||
-      isAbsolute(rel) || /^\.\.(?:[\\/]|$)/.test(rel)) throw Error('Expected a local Pi Web session')
+      !inside(directory,value)) throw Error('Expected a local Pi Web session')
   const first = JSON.parse(readFileSync(value,'utf8').split('\n',1)[0])
-  if (first.type !== 'session' || relative(realpathSync(first.cwd),realpathSync(process.cwd())))
+  if (first.type !== 'session' || !isAbsolute(first.cwd) || relative(realpathSync(first.cwd),realpathSync(process.cwd())))
     throw Error('Reopen the session in its original workspace')
 }
 export function launchArgs(args) {
@@ -20,7 +23,7 @@ export function launchArgs(args) {
   if (interactive) args=args.slice(1)
   if (args.length === 1 && ['-v','--version'].includes(args[0])) return ['--version']
   const flags = new Map(), forward = []
-  const owned = ['--mode','--provider','--model','--thinking','--session','--fork']
+  const owned = ['--mode','--provider','--model','--thinking','--session','--fork','--session-dir']
   const paired = ['--extension','-e','--skill','--append-system-prompt','--system-prompt','--name','--tools','-t','--exclude-tools','--session-id']
   const single = ['--no-mcp','--no-tools','--no-session','--no-extensions','--no-skills','--no-approve','--no-context-files','--no-prompt-templates','--no-themes','--offline','--list-models','--help']
   for (let i=0; i<args.length; i++) {
@@ -34,8 +37,13 @@ export function launchArgs(args) {
     if (paired.includes(key)) { forward.push(key,value); continue }
     if (flags.has(key)) throw Error('Duplicate Pi option')
     flags.set(key,value)
-    if (key==='--session' || key==='--fork') { validateSession(value); forward.push(key,value) }
+    if (['--session','--fork','--session-dir'].includes(key)) forward.push(key,value)
   }
+  const directory = flags.get('--session-dir') ?? sessions
+  if (flags.has('--session-dir') && (!isAbsolute(directory) || !inside(sessions,directory) ||
+      (existsSync(directory) && !lstatSync(directory).isDirectory())))
+    throw Error('Expected a directory inside Pi Web session storage')
+  for (const key of ['--session','--fork']) if (flags.has(key)) validateSession(flags.get(key),directory)
   if (!interactive && flags.get('--mode')!=='rpc' && !forward.includes('--list-models') && !forward.includes('--help'))
     throw Error('Start via Orca Pi RPC')
   if ((flags.get('--provider') || 'gemini-web') !== 'gemini-web') throw Error('Use gemini-web')

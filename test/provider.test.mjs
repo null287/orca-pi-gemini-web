@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { loadConnector } from '../bridge/index.mjs'
+import { loadConnector, withHandshake } from '../bridge/index.mjs'
+import { EventEmitter, once } from 'node:events'
+import { connect, createServer } from 'node:http2'
 import { providerId, registerProvider } from '../bridge/provider-stream.mjs'
 import { connectorRoot } from '../lib/paths.mjs'
 
@@ -29,7 +31,7 @@ function nativeAnswer(answer, { id = 'conversation-1', name = 'neon', category =
   ]
 }
 
-function fixture({ slots = [1], pick } = {}) {
+function fixture({ slots = [1], pick, transport, current = () => true, beforeWrite, afterToken } = {}) {
   let config
   let disposeCount = 0
   const handlers = new Map()
@@ -48,7 +50,7 @@ function fixture({ slots = [1], pick } = {}) {
     },
     async credential({ slot }, signal) {
       signal.throwIfAborted()
-      return { accessToken: `offline-${slot}`, accountId: `fixture-${slot}`, isCurrent: () => true }
+      return { accessToken: `offline-${slot}`, accountId: `fixture-${slot}`, isCurrent: current }
     },
     spent: slot => spent.push(slot),
     async cool(slot, model, reason) { cooled.push([slot.slot, model, reason]) },
@@ -65,7 +67,11 @@ function fixture({ slots = [1], pick } = {}) {
     ...connector,
     NativeDirectProvider: class extends connector.NativeDirectProvider {
       constructor(auth, options) {
-        super(auth, {
+        super(afterToken ? {...auth, async getValidAccessToken(...args) {
+          const token = await auth.getValidAccessToken(...args)
+          afterToken()
+          return token
+        }} : auth, {
           ...options,
           async uploadImages(_token, images) {
             uploadSlots.push(_token)
@@ -76,8 +82,10 @@ function fixture({ slots = [1], pick } = {}) {
         })
       }
     },
-    openDirectTurn(token, options) {
+    openDirectTurn(token, options, ...guards) {
       requests.push({ token, options })
+      if (transport) return transport(token,options,...guards)
+      if (beforeWrite) return beforeWrite(requests.length,guards[0])
       assert.ok(responses.length, 'Only scripted offline turns are available')
       const response = responses.shift()
       return { cancel() {}, getSafeStatus: () => ({}), events: response }
@@ -152,7 +160,7 @@ test('reuses a session prefix for a tool turn and isolates other sessions', asyn
     context.messages[1], first,
     { role: 'toolResult', toolCallId: call.id, toolName: call.name, content: [text('cobalt')] },
   ] }
-  for (const sessionId of ['session-a', 'session-b', undefined]) {
+  for (const sessionId of ['session-a', 'session-b', undefined, ' session-a ', 'session-a\n']) {
     f.responses.push(nativeAnswer('The tile is cobalt.'))
     const result = await f.stream('gemini-neon', next, { sessionId }).result()
     assert.equal(result.stopReason, 'stop', result.errorMessage)
@@ -161,6 +169,7 @@ test('reuses a session prefix for a tool turn and isolates other sessions', asyn
   assert.ok(f.requests[1].options.continuation)
   assert.equal(f.requests[2].options.continuation, undefined)
   assert.equal(f.requests[3].options.continuation, undefined)
+  for (const request of f.requests.slice(4)) assert.equal(request.options.continuation, undefined)
 })
 
 test('rotates only after quota rejection and accounts for the completed slot', async () => {
@@ -223,4 +232,191 @@ test('transport diagnostics do not reach Pi messages or its stream callback',asy
   const result=await f.stream('gemini-neon',prompt,{onProviderStreamEvent:ev=>seen.push(ev)}).result()
   assert.equal(result.stopReason,'error')
   assert.ok(!JSON.stringify([seen,result]).includes(probe))
+})
+
+test('local-only requests stop before account selection, image upload or payload callbacks',async()=>{
+  let picks=0, payloads=0
+  const f=fixture({pick:async()=>{picks++;return {slot:1}}})
+  const image={type:'image',mimeType:'image/png',data:png}
+  for (const content of ['这段测试禁止外发','请勿上传这张图','仅本机处理','Do NOT upload','NEVER-SEND',
+    [text('禁 '),image,text('止外\u200b发')],[text('Do not'),text('send to a server')]]){
+    const messages=[{role:'user',content}]
+    for (const followup of ['','继续','选 B','按方案 B 来','第二个，谢谢','retry']){
+      const next=followup?[...messages,{role:'assistant',stopReason:'error',content:[]},{role:'user',content:followup}]:messages
+      const r=await f.stream('gemini-auto',{messages:next},{onPayload(){payloads++}}).result()
+      assert.equal(r.stopReason,'error')
+      assert.match(r.errorMessage,/kept local/)
+    }
+  }
+  assert.deepEqual([picks,payloads,f.uploads.length,f.requests.length],[0,0,0,0])
+})
+
+test('a new topic after a restriction omits earlier images, text and tool results',async()=>{
+  const f=fixture()
+  const messages=[
+    {role:'system',content:'Use short answers.'},
+    {role:'user',content:[text('test-marker'),{type:'image',mimeType:'image/png',data:png}]},
+    {role:'assistant',content:[text('old-answer')]},
+    {role:'user',content:'此前所有对话禁止外发'},
+    {role:'toolResult',toolCallId:'example',toolName:'paint',content:[text('old-result')]},
+    {role:'user',content:'用一句话介绍瓷砖'}
+  ]
+  f.responses.push(nativeAnswer('Tile.'))
+  const result=await f.stream('gemini-neon',{messages},{sessionId:'fresh'}).result()
+  assert.equal(result.stopReason,'stop',result.errorMessage)
+  assert.equal(f.uploads.length,0)
+  const wire=f.requests[0].options
+  assert.equal(wire.continuation,undefined)
+  assert.match(wire.messages[0].content,/用一句话介绍瓷砖/)
+  assert.doesNotMatch(wire.messages[0].content,/test-marker|old-answer|old-result|禁止外发/)
+})
+
+test('restrictions on upcoming images survive intervening messages and follow-ups',async()=>{
+  let picks=0
+  const f=fixture({pick:async()=>{picks++;return {slot:1}}})
+  const photo={type:'image',mimeType:'image/png',data:png}
+  for(const rule of ['下一张图禁止外发','接下来不要上传图片','后续图片不外发','Do not upload the next photo']){
+    const messages=[{role:'user',content:rule},{role:'assistant',stopReason:'error',content:[]},
+      {role:'user',content:'Please wait'},{role:'user',content:[text('Here it is'),photo]}]
+    const r=await f.stream('gemini-auto',{messages}).result()
+    assert.match(r.errorMessage,/kept local/)
+  }
+  const r=await f.stream('gemini-auto',{messages:[{role:'user',content:[text('样图不外发'),photo]}]}).result()
+  assert.match(r.errorMessage,/kept local/)
+  assert.deepEqual([picks,f.uploads.length,f.requests.length],[0,0,0])
+})
+
+test('a login change immediately before the initial image upload prevents it',async()=>{
+  let live=true
+  const f=fixture({current:()=>live,afterToken(){live=false}})
+  const image={type:'image',mimeType:'image/png',data:png}
+  const messages=[{role:'user',content:[text('Describe'),image]}]
+  const result=await f.stream('gemini-neon',{messages}).result()
+  assert.equal(live,false)
+  assert.equal(result.stopReason,'aborted')
+  assert.equal(f.uploads.length,0)
+  assert.equal(f.requests.length,0)
+})
+
+test('changing account during connection stops cached image recovery before another upload',async()=>{
+  let live=true
+  const f=fixture({slots:[1,2],current:()=>live,beforeWrite(n,check){
+    return {cancel(){},events:(async function*(){
+      if(n===1){yield* nativeAnswer('Blue.');return}
+      live=false
+      check()
+      throw Error('Unexpected submission')
+    })()}
+  }})
+  const messages=[{role:'user',content:[text('Describe'),{type:'image',mimeType:'image/png',data:png}]}]
+  assert.equal((await f.stream('gemini-neon',{messages}).result()).stopReason,'stop')
+  assert.equal(f.uploads.length,1)
+  assert.notEqual((await f.stream('gemini-neon',{messages}).result()).stopReason,'stop')
+  assert.equal(f.requests.length,2)
+  assert.equal(f.uploads.length,1)
+})
+
+test('resume keeps the goal and actual receipts, without inventing a successful or failed action',async()=>{
+  const f=fixture()
+  const messages=[
+    ...prompt.messages,
+    {role:'assistant',content:['one','two'].map(id=>({type:'toolCall',id,name:'paint',arguments:{}}))},
+    {role:'toolResult',toolName:'paint',toolCallId:'one',content:[text('first finished')]},
+    {role:'assistant',stopReason:'aborted',content:[text('partial-fragment')]},
+    {role:'user',content:'Continue'}
+  ]
+  f.responses.push(nativeAnswer('Checking.'))
+  const result=await f.stream('gemini-neon',{messages}).result()
+  assert.equal(result.stopReason,'stop',result.errorMessage)
+  const body=f.requests[0].options.messages[0].content
+  assert.match(body,/What color/)
+  assert.match(body,/first finished/)
+  assert.match(body,/Outcome unknown/)
+  assert.doesNotMatch(body,/partial-fragment|Tool execution aborted/)
+  assert.equal(messages.length,5)
+})
+
+test('cold connection retries before submission only and uses the connected socket',async()=>{
+  const attempts=[]
+  let sent=0
+  const transport={NATIVE_ORIGIN:'https://example.invalid',openDirectTurn(token,options,{connect}){
+    sent++
+    assert.equal(connect(),attempts.at(-1))
+    return {events:[end],cancel(){}}
+  }}
+  const open=withHandshake(transport,()=>{
+    const client=Object.assign(new EventEmitter(),{destroy(){this.destroyed=true}})
+    attempts.push(client)
+    queueMicrotask(()=>attempts.length<4?client.emit('error',Object.assign(Error(),{code:'ECONNREFUSED'})):client.emit('connect'))
+    return client
+  })
+  const turn=open('fake',{signal:new AbortController().signal},()=>{},()=>{})
+  assert.deepEqual(await Array.fromAsync(turn.events),[end])
+  assert.equal(attempts.length,4)
+  assert.equal(sent,1)
+  assert.ok(attempts.slice(0,-1).every(client=>client.destroyed))
+  turn.cancel()
+})
+
+test('resume preserves a failed question only for a follow-up, without replaying the failed answer',async()=>{
+  for(const next of ['Continue please','继续','Describe a pyramid']){
+    const f=fixture()
+    f.responses.push(nativeAnswer('OK'))
+    const messages=[...prompt.messages,{role:'assistant',stopReason:'error',content:[text('stale answer')]},
+      {role:'user',content:next}]
+    const result=await f.stream('gemini-neon',{messages}).result()
+    assert.equal(result.stopReason,'stop')
+    const body=f.requests[0].options.messages[0].content
+    assert.equal(body.includes('What color'),next!=='Describe a pyramid')
+    assert.ok(!body.includes('stale answer'))
+  }
+})
+
+test('cancel, account changes and certificate errors prevent submission',async()=>{
+  for (const mode of ['cancel','change','certificate']){
+    let sent=0,live=true,calls=0
+    const controller=new AbortController()
+    const open=withHandshake({openDirectTurn(){sent++}},()=>{
+      calls++
+      const client=Object.assign(new EventEmitter(),{destroy(){}})
+      queueMicrotask(()=>{
+        if(mode==='cancel')controller.abort()
+        if(mode==='change'){live=false;client.emit('connect')}
+        if(mode==='certificate')client.emit('error',Object.assign(Error(),{code:'CERT_HAS_EXPIRED'}))
+      })
+      return client
+    })
+    const turn=open('fake',{signal:controller.signal},()=>{if(!live)throw Error('changed')},()=>{})
+    await assert.rejects(Array.fromAsync(turn.events))
+    assert.deepEqual([calls,sent],[1,0])
+  }
+})
+
+test('pinned HTTP/2 transport sends one POST even if the peer closes after receiving it',async t=>{
+  const native=await import(pathToFileURL(join(connectorRoot,'src','gateway','native-transport.mjs')).href)
+  const server=createServer()
+  const sessions=new Set()
+  t.after(()=>{
+    for(const session of sessions)session.destroy()
+    server.close()
+  })
+  let posts=0
+  server.on('session',session=>{
+    sessions.add(session)
+    session.on('close',()=>sessions.delete(session))
+  })
+  server.on('stream',(stream,headers)=>{
+    assert.equal(headers[':method'],'POST')
+    posts++
+    stream.resume()
+    stream.on('end',()=>stream.session.destroy())
+  })
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const transport=withHandshake(native,()=>connect('http://127.0.0.1:'+server.address().port))
+  const f=fixture({slots:[1,2],transport})
+  const result=await f.stream('gemini-neon',prompt).result()
+  assert.equal(result.stopReason,'error')
+  assert.equal(posts,1)
+  assert.equal(f.requests.length,1)
 })

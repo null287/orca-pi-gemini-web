@@ -1,11 +1,12 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {join,basename,dirname} from 'node:path'
-import {link,mkdir,mkdtemp,readFile,readdir,rename,rm,symlink,writeFile} from 'node:fs/promises'
+import {link,mkdir,mkdtemp,readFile,readdir,rename,rm,symlink,utimes,writeFile} from 'node:fs/promises'
+import {uptime} from 'node:os'
 import {EventEmitter} from 'node:events'
 import {PassThrough} from 'node:stream'
 import {accounts,loginFlow} from '../bridge/accounts.mjs'
-import {createPool,authFile} from '../bridge/pool.mjs'
+import {createPool,authFile,retryBeforeSend} from '../bridge/pool.mjs'
 import {inspectQuota} from '../bridge/quota.mjs'
 import {cli} from '../lib/paths.mjs'
 import {loadConnector} from '../bridge/index.mjs'
@@ -647,9 +648,10 @@ test('tool protocol failures cannot expose request data to logs or replay reject
   const f=await fixture(t,[80])
   const api=await loadConnector()
   const logs=[]
-  let cfg,reason='invalid_escape'
+  let cfg,reason='invalid_escape',calls=0
   class Fake{
     async runTurn(){
+      calls++
       throw Object.assign(Error('NEVER-SEND'),{code:'INVALID_TOOL_JSON',toolProtocolReason:reason,
         nativeEvidence:{phase:'validate',upstreamMessage:'NEVER-SEND',frameCount:3}})
     }
@@ -659,7 +661,9 @@ test('tool protocol failures cannot expose request data to logs or replay reject
     createGeminiStreamHandler:opts=>api.createGeminiStreamHandler({...opts,NativeDirectProvider:Fake}),
     log:(...a)=>logs.push(a)},f.pool)
   for(reason of ['invalid_escape','NEVER-SEND']){
-    const r=await cfg.streamSimple({...cfg.models[0],provider},{messages:[{role:'user',content:'NEVER-SEND'}]}).result()
+    const before=calls
+    const r=await cfg.streamSimple({...cfg.models[0],provider},{messages:[{role:'user',content:'Read tile color'}]}).result()
+    assert.ok(calls>before)
     assert.equal(r.stopReason,'error')
     assert.ok(!r.content.some(b=>b.type==='toolCall'))
   }
@@ -706,4 +710,73 @@ test('explicit quota or model rejection retries only the other account, same mod
     assert.equal(msg.model,'gemini-neon')
     assert.notEqual(f.ids[0],f.ids.at(-1))
   }
+})
+
+test('concurrent starts retire a pre-boot empty lock once and serialize cache writers',async t=>{
+  const f=await fixture(t,[80])
+  const lock=join(f.runtime,'pool.json.lock')
+  await writeFile(lock,'')
+  const old=new Date(Date.now()-(uptime()+120)*1000)
+  await utimes(lock,old,old)
+  let active=0
+  const pool=createPool({...f.options,async renameCache(from,to){
+    assert.equal(++active,1)
+    try{
+      await new Promise(resolve=>setTimeout(resolve,60))
+      await rename(from,to)
+    }finally{active--}
+  }})
+  t.after(()=>pool.dispose())
+  await Promise.all(Array.from({length:5},()=>pool.pick('gemini-neon')))
+  assert.equal((await pool.state()).activeSlot,1)
+  assert.deepEqual((await readdir(f.runtime)).filter(name=>name.includes('.lock')),[])
+})
+
+test('live, malformed and newly created locks stay untouched',async t=>{
+  const f=await fixture(t,[80])
+  const lock=join(f.runtime,'pool.json.lock')
+  const old=new Date(Date.now()-(uptime()+120)*1000)
+  for (const owner of ['',String(process.pid),'bad']){
+    await writeFile(lock,owner)
+    if(owner)await utimes(lock,old,old)
+    const pick=f.pool.pick('gemini-neon')
+    await new Promise(resolve=>setTimeout(resolve,130))
+    assert.equal(await readFile(lock,'utf8'),owner)
+    await rm(lock)
+    await pick
+  }
+})
+
+test('credential retry rejects denials, ambiguous failures and cyclic causes',()=>{
+  const refused={code:'ECONNREFUSED'}
+  assert.ok(retryBeforeSend({cause:refused}))
+  const cycle={...refused}
+  cycle.cause=cycle
+  for (const error of [cycle,{status:401},{statusCode:403},{code:'INVALID_GRANT'},
+    {response:{status:429}},{name:'AbortError'},{error:'access_denied'}]){
+    if(error!==cycle)error.cause=refused
+    assert.equal(retryBeforeSend(error),false)
+    assert.equal(retryBeforeSend({...refused,cause:error}),false)
+  }
+})
+
+test('credential warmup retries once and stays bound to the original login',async t=>{
+  await Promise.all(['ready','changed','abort','refused'].map(async mode=>{
+    const f=await fixture(t,[80])
+    let calls=0
+    const controller=new AbortController()
+    const pool=createPool({...f.options,createMcpAuthManager(args){
+      return {...f.options.createMcpAuthManager(args),async getValidCredential(){
+        if(++calls===2&&mode==='ready')return {access:'fixture'}
+        if(mode==='abort')controller.abort()
+        if(mode==='changed')setTimeout(()=>{f.slots[0].epoch=2},50)
+        throw Object.assign(Error('not connected'),{code:'ECONNREFUSED'})
+      }}
+    }})
+    t.after(()=>pool.dispose())
+    const value=pool.credential(await pool.pick('gemini-neon'),controller.signal)
+    if(mode==='ready')assert.equal((await value).accessToken,'fixture')
+    else await assert.rejects(value)
+    assert.equal(calls,['changed','abort'].includes(mode)?1:2)
+  }))
 })

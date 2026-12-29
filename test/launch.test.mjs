@@ -1,7 +1,34 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {launchArgs,prepareEnv} from '../bin/launch.mjs'
+import {mkdirSync,mkdtempSync,symlinkSync,writeFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {root} from '../lib/paths.mjs'
+import {spawnSync} from 'node:child_process'
 const rpc = ['--mode','rpc']
+test('RPC keeps session directories and resume files inside their original scope',()=>{
+  const scratch=join(root,'_scratch')
+  mkdirSync(scratch,{recursive:true})
+  const tmp=mkdtempSync(join(scratch,'resume-'))
+  const sessions=join(tmp,'agent','sessions'), dir=join(sessions,'group')
+  mkdirSync(dir,{recursive:true})
+  symlinkSync(tmp,join(sessions,'redirect'),process.platform==='win32'?'junction':'dir')
+  for(const [file,cwd] of [['ok',root],['other',tmp]])
+    writeFileSync(join(dir,file+'.jsonl'),JSON.stringify({type:'session',cwd}))
+  const child=spawnSync(process.execPath,['--input-type=module','-e',[
+    "import {launchArgs} from './bin/launch.mjs'",
+    "import assert from 'node:assert/strict'",
+    "import {join} from 'node:path'",
+    "const home=process.env.ORCA_PI_WEB_HOME, base=join(home,'agent','sessions'), dir=join(base,'group')",
+    "const args=(where,file)=>launchArgs(['--mode','rpc','--no-tools',...(file?['--session',join(dir,file+'.jsonl')]:[]),'--session-dir',where])",
+    "assert.ok(!args(dir,'ok').includes('--tools'))",
+    "assert.ok(args(join(dir,'new')).includes('--session-dir'))",
+    "assert.throws(()=>args(dir,'other'))",
+    "assert.throws(()=>args(home))",
+    "assert.throws(()=>args(join(base,'redirect','new')))",
+  ].join('\n')],{cwd:root,env:{...process.env,ORCA_PI_WEB_HOME:tmp,HOME:tmp,USERPROFILE:tmp},windowsHide:true})
+  assert.equal(child.status,0,child.stderr.toString())
+})
 test('standalone terminal selects Auto and never imports caller extensions or a prompt file',()=>{
   const args=launchArgs(['--terminal'])
   assert.equal(args[args.indexOf('--model')+1],'gemini-auto')

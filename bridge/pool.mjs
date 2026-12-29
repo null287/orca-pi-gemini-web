@@ -1,4 +1,5 @@
 import {lstatSync, mkdirSync} from 'node:fs'
+import {uptime} from 'node:os'
 import {readFile, writeFile, rename, unlink} from 'node:fs/promises'
 import {join} from 'node:path'
 import {authRoot,dir,home} from '../lib/paths.mjs'
@@ -54,19 +55,40 @@ export function authFile(n,root=authRoot,create=false){
   return file
 }
 
+// Do not infer a crash from age alone. A live writer may be waiting on I/O.
+function abandoned(owner,mtime){
+  const age=Date.now()-mtime
+  if(!(age>60000))return false
+  if(owner==='')return uptime()>0&&age>uptime()*1000+60000
+  if(!/^[1-9]\d{0,9}$/.test(owner)||Number(owner)>2147483647)return false
+  try{process.kill(Number(owner),0)}catch(error){return error.code==='ESRCH'}
+  return false
+}
+
+async function recover(file){
+  const first=regular(file)
+  if(!first?.ino||first.size>10||Date.now()-first.mtimeMs<=60000)return
+  const owner=await readFile(file,'utf8').catch(()=>null)
+  if(owner===null||!abandoned(owner,first.mtimeMs))return
+  // Only one contender may retire this generation. A newer lock is unrelated.
+  const guard=file+'.reap-'+first.ino+'-'+Math.trunc(first.mtimeMs)
+  try{await writeFile(guard,'',{flag:'wx',mode:0o600})}catch(e){if(e.code==='EEXIST')return;throw e}
+  try{
+    if(await readFile(file,'utf8').catch(()=>null)!==owner)return
+    const last=regular(file)
+    if(last&&['ino','dev','mtimeMs','ctimeMs','size'].every(k=>last[k]===first[k])&&
+       abandoned(owner,last.mtimeMs))await unlink(file).catch(e=>{if(e.code!=='ENOENT')throw e})
+  }finally{await unlink(guard).catch(()=>{})}
+}
+
 async function locked(file,run,timeout=5000){
-  const start=Date.now()
+  const start=performance.now()
   for(;;){
     try{await writeFile(file,String(process.pid),{flag:'wx',mode:0o600});break}
     catch(err){
-      if(err.code!=='EEXIST'||Date.now()-start>=timeout)throw err
-      const info=regular(file)
-      if(info && Date.now()-info.mtimeMs>60000){
-        const pid=Number(await readFile(file,'utf8').catch(()=>0))
-        if(Number.isSafeInteger(pid)&&pid>0){
-          try{process.kill(pid,0)}catch(e){if(e.code==='ESRCH')await unlink(file).catch(()=>{})}
-        }
-      }
+      if(err.code!=='EEXIST')throw err
+      if(performance.now()-start>=timeout)throw Object.assign(Error('Account pool busy'),{code:'POOL_BUSY'})
+      await recover(file)
       await delay(50)
     }
   }
@@ -297,7 +319,16 @@ export function createPool({createMcpAuthManager,root=authRoot,runtime=dir,now=D
         }catch{return false}
       }
       if(!current())throw Error('槽位身份已变化')
-      const credential=await m.getValidCredential({signal,expectedAccountEpoch:s.accountEpoch})
+      const acquire=()=>m.getValidCredential({signal,expectedAccountEpoch:s.accountEpoch})
+      signal?.throwIfAborted()
+      let credential
+      try{credential=await acquire()}
+      catch(error){
+        if(!retryBeforeSend(error)||!current())throw error
+        await delay(2000,undefined,{signal})
+        if(!current())throw Error('槽位身份已变化')
+        credential=await acquire()
+      }
       if(!current())throw Error('槽位身份已变化')
       return {accessToken:credential.access,accountId:row.account+'-'+s.accountEpoch,isCurrent:current}
     },
@@ -315,4 +346,19 @@ export function createPool({createMcpAuthManager,root=authRoot,runtime=dir,now=D
     },
     dispose(){for(const m of managers.values())m.dispose();managers.clear()}
   }
+}
+
+// An authentication failure may wrap a network error. Only retry an
+// unambiguous connection problem, never a response, an abort or a cycle.
+export function retryBeforeSend(error){
+  let transient=false
+  for(let depth=0;error!=null;depth++,error=error.cause){
+    if(depth>=8||typeof error!=='object'||error.name==='AbortError'||
+       error.status!=null||error.statusCode!=null||error.response!=null||error.error!=null)return false
+    if(error.code!=null){
+      if(!['ECONNREFUSED','EAI_AGAIN','ETIMEDOUT','ENETUNREACH','EHOSTUNREACH'].includes(error.code))return false
+      transient=true
+    }
+  }
+  return transient
 }

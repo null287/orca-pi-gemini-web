@@ -57,6 +57,77 @@ function failure(model, reason, errorMessage) {
   return { type: 'error', reason, error: { ...error, stopReason: reason, errorMessage } }
 }
 
+function userText(message) {
+  const content = message.content
+  const value = Array.isArray(content)
+    ? content.filter(part => part?.type === 'text').map(part => part.text).join('')
+    : String(content ?? '')
+  return value.normalize('NFKC').replace(/\p{Cf}/gu, '').trim()
+}
+
+function localOnly(text) {
+  const compact = text.replace(/\s+/gu, '')
+  return /不(?:外发|外传|上传)|(?:禁止|不许|不得|不要|不能|请勿|不准|严禁|不允许|别|勿)[^。！？,，;；\n]{0,48}(?:外发|外传|上传|发到云端|发给(?:云端|外部|gemini)|发送给(?:云端|外部|gemini))|(?:仅限?|只限?)(?:在)?(?:本地|本机|离线)(?:处理|使用|运行|分析|查看|$)/iu.test(compact) ||
+    /\b(?:local[- ]only|offline[- ]only|(?:do\s*not|don['’]t|never|no)[\s-]*(?:send(?!\s+acknowledgements\b)|share|upload|transmit|forward)\b)/iu.test(text)
+}
+
+function followUp(text) {
+  return /^(?:continue|retry|resume|yes|ok)\b/i.test(text) ||
+    /^(?:继续|接着做|重试|好(?:的)?[。！!]*$|(?:按|选)?(?:方案)?[A-D1-9](?![A-Za-z0-9])|第[一二三四五六七八九\d]+[种个项])/i.test(text.replace(/\s/g,''))
+}
+
+// Never reconstruct permissions or roles from quoted transcripts. Discard
+// both sides of a restricted exchange, including its tool results and images.
+function prepareContext(context) {
+  const messages = context.messages ?? []
+  let start = 0, nextImage = false, nextTurn = false
+  for (const [i, msg] of messages.entries()) {
+    if (msg.role !== 'user') continue
+    const text = userText(msg)
+    const scope = text.replace(/\s+/g,'')
+    if (localOnly(text)) {
+      if (/以后|后续|今后|始终|接下来|全程|本(?:次)?(?:会话|对话)|所有(?:图|附件)|fromnowon|allfuture|alwayskeep/i.test(scope)) return null
+      nextImage ||= /下(?:一|1)?(?:张|幅|个图|个附件)|next(?:image|picture|photo|attachment)/i.test(scope)
+      nextTurn ||= /下(?:一|1)?(?:轮|条|次)|next(?:turn|message|request)/i.test(scope)
+      start = -1
+    } else if (nextImage || nextTurn) {
+      if (Array.isArray(msg.content) && msg.content.some(block => block.type === 'image')) nextImage = false
+      nextTurn = false
+      start = -1
+    } else if (start < 0 && !followUp(text)) start = i
+  }
+  if (start < 0) return null
+  const kept = []
+  const pending = new Map()
+  let changed = start > 0
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]
+    if (msg.role === 'system') { kept.push(msg); continue }
+    if (i < start) continue
+    if (msg.role === 'assistant' && ['error','aborted'].includes(msg.stopReason)) {
+      changed = true
+      const next = messages[i+1]
+      if (kept.at(-1)?.role === 'user' && next?.role === 'user' && !followUp(userText(next))) kept.pop()
+      continue
+    }
+    if (msg.role === 'toolResult') pending.delete(msg.toolCallId)
+    if (msg.role === 'user' || msg.role === 'assistant') {
+      // A missing receipt does not prove a side effect was cancelled.
+      for (const [toolCallId, toolName] of pending) {
+        changed = true
+        kept.push({role:'toolResult', toolCallId, toolName, isError:true,
+          content:[{type:'text', text:'Outcome unknown. Verify the existing state before repeating this action.'}]})
+      }
+      pending.clear()
+    }
+    if (msg.role === 'assistant' && Array.isArray(msg.content)) {
+      for (const block of msg.content) if (block.type === 'toolCall') pending.set(block.id, block.name)
+    }
+    kept.push(msg)
+  }
+  return {context: changed ? {...context, messages: kept} : context, changed}
+}
+
 export function registerProvider(pi, connector, pool) {
   const attempts = new AsyncLocalStorage()
   const active = new Set()
@@ -71,6 +142,7 @@ export function registerProvider(pi, connector, pool) {
 
   function assertCurrent(attempt) {
     if (attempt.credential?.isCurrent?.() === false) {
+      attempt.cancel()
       throw Object.assign(new Error('The selected Gemini Web account changed during the request.'), {
         code: 'ACCOUNT_CHANGED', status: 409,
       })
@@ -79,6 +151,16 @@ export function registerProvider(pi, connector, pool) {
 
   const handler = connector.createGeminiStreamHandler({
     NativeDirectProvider: class extends connector.NativeDirectProvider {
+      constructor(...args) {
+        super(...args)
+        // The connector can retry an expired cached blob inside runTurn,
+        // without going through resolveAccessToken a second time.
+        const upload = this.uploadImages
+        if (upload) this.uploadImages = (...params) => {
+          assertCurrent(attempts.getStore())
+          return upload.apply(this, params)
+        }
+      }
       async runTurn(...args) {
         try {
           return await super.runTurn(...args)
@@ -102,7 +184,8 @@ export function registerProvider(pi, connector, pool) {
     openTurn(token, options) {
       const attempt = attempts.getStore()
       assertCurrent(attempt)
-      const turn = connector.openDirectTurn(token, options)
+      const turn = connector.openDirectTurn(token, options,
+        () => assertCurrent(attempt), () => { attempt.submitted = true })
       return {
         ...turn,
         events: (async function* () {
@@ -121,8 +204,9 @@ export function registerProvider(pi, connector, pool) {
       const attempt = attempts.getStore()
       recordFailure(attempt, error)
       if (attempt.outputObserved || attempt.rejection) return null
-      if (error.code === 'NATIVE_CONNECTION_FAILED') return cleanConnectionFailure(error) ? 'transport' : null
-      return connector.automaticRecoveryKind(error, ...args)
+      if (error.code === 'NATIVE_CONNECTION_FAILED') return !attempt.submitted && cleanConnectionFailure(error) ? 'transport' : null
+      const kind = connector.automaticRecoveryKind(error, ...args)
+      return attempt.submitted && kind === 'transport' ? null : kind
     },
   })
 
@@ -134,25 +218,35 @@ export function registerProvider(pi, connector, pool) {
     active.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     const output = connector.defaultCreateAssistantMessageEventStream()
-    const requestedSession = typeof options.sessionId === 'string' ? options.sessionId.trim() : ''
+    const id = options.sessionId
+    const validSession = typeof id === 'string' && id.length <= 512 && !/[\s\p{C}]/u.test(id)
     const excluded = new Set()
 
     async function run() {
+      signal.throwIfAborted()
+      const prepared = prepareContext(context)
+      if (!prepared) {
+        output.push(failure(model, 'error', '未发送。当前请求限制外发，Gemini Web 需要联网。Request kept local.'))
+        return
+      }
+      const requestedSession = validSession && !prepared.changed ? id : undefined
       while (true) {
         let slot
         try {
           slot = await abortable(() => pool.pick(model.id, excluded), signal)
         } catch (error) {
           if (signal.aborted) throw error
-          const message = error?.code === 'NO_AVAILABLE_ACCOUNT' ? error.message : 'Gemini Web could not read the account pool.'
+          const message = error?.code === 'NO_AVAILABLE_ACCOUNT' ? error.message :
+            error?.code === 'POOL_BUSY' ? '账号池正忙，请稍后重试。Account pool busy. Try again shortly.' :
+              'Gemini Web could not read the account pool.'
           output.push(failure(model, 'error', message))
           return
         }
         signal.throwIfAborted()
         if (!slot || excluded.has(slot.slot)) throw new Error('Account pool returned an invalid selection.')
         excluded.add(slot.slot)
-        const attempt = { slot, outputObserved: false }
-        const stream = attempts.run(attempt, () => handler.streamSimple(model, context, {
+        const attempt = { slot, outputObserved: false, cancel: () => controller.abort() }
+        const stream = attempts.run(attempt, () => handler.streamSimple(model, prepared.context, {
           ...options,
           signal,
           apiKey: undefined,

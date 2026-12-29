@@ -124,6 +124,12 @@ Enable the plugin. Click **Gemini Web** in the status bar and select **立即刷
 
 ## Troubleshooting
 
+**Interrupted turn?** Reopen the session in its original workspace and say “Continue”. If Pi still supplies the last question, the bridge keeps it and omits the failed answer. Verify the outcome of any tool action with a missing receipt before repeating it.
+
+**What leaves the machine?** Gemini Web requires a network connection. Recognized restrictions such as “Do not upload” stop the turn before account selection. Text matching can miss instructions. Keep sensitive material offline. See [provider boundaries](docs/provider.md).
+
+If the installer detects a different version, keep the old setup and use a separate empty data folder as described in [Adapt](INSTALL.md#adapt). Do not copy credentials.
+
 | Symptom | What to check |
 | --- | --- |
 | Command missing | Reopen PowerShell and run `Get-Command node,npm.cmd,orca`. |
