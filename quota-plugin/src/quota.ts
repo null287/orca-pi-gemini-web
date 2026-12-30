@@ -161,19 +161,38 @@ export function appendHistory(history: HistoryEntry[], entry: HistoryEntry) {
 }
 
 export function status(snapshot: Snapshot | null, mode: Mode, failed: boolean, now: Date,
-                       barStyle: BarStyle = 'bar') {
+                       barStyle: BarStyle = 'bar', refreshing = false, checkingCache = false) {
   const icon = 'gauge' as const
   const hint = '剩余@重置 · 点击打开额度面板'
-  if (!snapshot) return {
-    icon, text: failed ? 'Gemini Web 离线' : 'Gemini Web …',
-    tone: failed ? 'warning' as const : 'neutral' as const,
-    tooltip: (failed ? '额度刷新失败，暂无缓存' : 'Gemini 网页端额度') + '\n' + hint
+  if (!snapshot) {
+    if (failed) return {
+      icon, text: 'Gemini Web 刷新失败',
+      tone: 'warning' as const,
+      tooltip: '额度刷新失败，暂无缓存\n' + hint
+    }
+    return {
+      icon, text: refreshing ? 'Gemini Web 加载中' : 'Gemini Web …',
+      tone: 'neutral' as const,
+      tooltip: (refreshing ? '正在加载本机账号和双额度' : 'Gemini 网页端额度') + '\n' + hint
+    }
   }
   const { activeSlot, pool, current, weekly, plan, updatedAt } = snapshot
   const active = pool?.find(r => r.slot === activeSlot)
+  if (active && (active.status === 'signed-out' || active.status === 'terms')) {
+    const login = active.status === 'signed-out' ? '当前账号未登录' : '当前账号尚未接受条款'
+    return {
+      icon,
+      text: active.status === 'terms' ? 'Gemini Web 待确认条款' : 'Gemini Web 未登录',
+      tone: 'warning' as const,
+      tooltip: login + '\n登录并接受条款后刷新双额度\n' + hint
+    }
+  }
+  if (!current && !weekly && (failed || active?.stale || active?.status === 'unavailable')) {
+    return { icon, text: 'Gemini Web 刷新失败', tone: 'warning' as const, tooltip: '暂无可用读数，点击打开面板重试' }
+  }
   const ready = readyCount(snapshot)
   const low = Math.min(current?.remaining ?? 100, weekly?.remaining ?? 100)
-  const cached = failed || active?.stale
+  const cached = checkingCache || failed || active?.stale
   const tone: 'warning' | 'danger' | 'neutral' = ready === 0 || low <= 10 ? 'danger'
     : cached || low <= 25 ? 'warning' : 'neutral'
   const pct = (w: WindowQuota | null) => w ? Number(w[mode].toFixed(2)) + '%' : '--'

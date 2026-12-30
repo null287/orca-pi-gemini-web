@@ -103,7 +103,14 @@ function slotCard(row: Slot, state: QuotaState, now: Date) {
 
 function poolPage(state: QuotaState, now: Date) {
   const snap = state.snapshot
-  if (!snap) return <EmptyState title="暂无额度数据" description="点击立即刷新，读取本机账号池。" icon="gauge" />
+  if (!snap) return (
+    <EmptyState
+      title={state.failed ? '刷新失败' : state.refreshing ? '正在加载额度数据' : '暂无额度数据'}
+      description={state.failed ? '本机查询失败，暂无缓存可显示。请稍后重试。'
+        : state.refreshing ? '正在读取本机账号池，请稍候。' : '点击立即刷新，读取本机账号池。'}
+      icon="gauge"
+    />
+  )
   const active = snap.pool?.find(s => s.slot === snap.activeSlot)
   const others = snap.pool?.slice(0, capacity(snap)).filter(s => s.slot !== snap.activeSlot)
   const at = active ? active.updatedAt : snap.updatedAt

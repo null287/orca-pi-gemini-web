@@ -2130,10 +2130,12 @@ index 0000000000000000000000000000000000000000..eb7fb8fa915545f2c7e112f553a6b66c
 +}
 diff --git a/src/renderer/src/components/status-bar/accounts/GeminiWebSwitcherMenu.tsx b/src/renderer/src/components/status-bar/accounts/GeminiWebSwitcherMenu.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..626f127d7cf9c8419cae340ce4b1028286b9e6b2
+index 0000000000000000000000000000000000000000..179068d06e6a31bd843c13a94ecce0a04e313f18
 --- /dev/null
 +++ b/src/renderer/src/components/status-bar/accounts/GeminiWebSwitcherMenu.tsx
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,183 @@
++import { geminiWebMeterLabel } from '../composition/status-bar-provider-visibility'
++import { GeminiWebIcon } from './provider-icons'
 +import React, { useState } from 'react'
 +import { RefreshCw, Shuffle, UserPlus, UsersRound } from 'lucide-react'
 +import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
@@ -2209,7 +2211,7 @@ index 0000000000000000000000000000000000000000..626f127d7cf9c8419cae340ce4b10282
 +      <div className="flex flex-wrap items-center gap-2 px-1">
 +        <span className="pl-2 text-xs font-medium">Pi 账号池</span>
 +        <span className="rounded-full bg-muted px-2 py-0.5 text-2xs tabular-nums">
-+          已登录 {accounts.length}/6
++          {pool ? `已登录 ${accounts.length}/6` : fetching ? '正在读取' : '暂未取得账号信息'}
 +        </span>
 +        <div className="ml-auto">
 +          {item(
@@ -2296,11 +2298,18 @@ index 0000000000000000000000000000000000000000..626f127d7cf9c8419cae340ce4b10282
 +  triggerContent: React.ReactNode
 +}): React.JSX.Element {
 +  const [open, setOpen] = useState(false)
++  const label = geminiWebMeterLabel(provider)
 +  return (
 +    <ProviderDetailsMenu
 +      provider={provider}
 +      asSubmenu
-+      triggerContent={triggerContent}
++      triggerContent={label ? (
++        <span className="flex w-full items-center gap-2 py-1">
++          <GeminiWebIcon size={16} />
++          <span className="font-medium">Gemini Web</span>
++          <span role="status" className="text-xs text-muted-foreground">{label}</span>
++        </span>
++      ) : triggerContent}
 +      ariaLabel="Gemini Web"
 +      dialog={<GeminiWebAccountDialog open={open} onOpenChange={setOpen} />}
 +    >
@@ -2336,7 +2345,7 @@ index 1f74d91e318df80df2f1374a8e1e9e43088929ac..74ba586688c275d5f63b58e44a40b78d
    size = 14,
    className
 diff --git a/src/renderer/src/components/status-bar/composition/status-bar-provider-visibility.ts b/src/renderer/src/components/status-bar/composition/status-bar-provider-visibility.ts
-index fb6f3e7a6d6466fb8a0095646bd84c691e8ace8b..6a176515474044b84b04b54b2a59196f2c0de382 100644
+index fb6f3e7a6d6466fb8a0095646bd84c691e8ace8b..6e47501e0eb349fa0fa512103569d7610c1e86dc 100644
 --- a/src/renderer/src/components/status-bar/composition/status-bar-provider-visibility.ts
 +++ b/src/renderer/src/components/status-bar/composition/status-bar-provider-visibility.ts
 @@ -45,6 +45,7 @@ type UsageProviderSnapshots = {
@@ -2356,7 +2365,22 @@ index fb6f3e7a6d6466fb8a0095646bd84c691e8ace8b..6a176515474044b84b04b54b2a59196f
    }
    return true
  }
-@@ -262,6 +263,7 @@ export function isUsageEmptyState(
+@@ -235,6 +236,14 @@ export function buildStatusBarUsageSettings(options: {
+   }
+ }
+ 
++// The local Pi meter stays actionable until the first reading and after a failed refresh.
++export function geminiWebMeterLabel(p: ProviderRateLimits | null | undefined): string | null {
++  if (p?.provider !== 'gemini-web') return null
++  if (p.status === 'unavailable' || p.status === 'error') return '刷新失败'
++  if (p.status === 'idle' || (p.status === 'fetching' && !hasUsageData(p))) return '加载中'
++  return null
++}
++
+ export function getVisibleUsageProvider(
+   providerId: UsageProviderId,
+   provider: ProviderRateLimits | null | undefined,
+@@ -262,6 +271,7 @@ export function isUsageEmptyState(
      isProviderSnapshotPending(providers.claude) ||
      isProviderSnapshotPending(providers.codex) ||
      isProviderSnapshotPending(providers.gemini) ||
@@ -2364,7 +2388,7 @@ index fb6f3e7a6d6466fb8a0095646bd84c691e8ace8b..6a176515474044b84b04b54b2a59196f
      isProviderSnapshotPending(providers.opencodeGo) ||
      isProviderSnapshotPending(providers.kimi) ||
      isProviderSnapshotPending(providers.minimax) ||
-@@ -283,6 +285,7 @@ export function isUsageEmptyState(
+@@ -283,6 +293,7 @@ export function isUsageEmptyState(
      !isProviderConfigured(providers.claude) &&
      !isProviderConfigured(providers.codex) &&
      !isProviderConfigured(providers.gemini) &&
@@ -2372,7 +2396,7 @@ index fb6f3e7a6d6466fb8a0095646bd84c691e8ace8b..6a176515474044b84b04b54b2a59196f
      !isProviderConfigured(providers.opencodeGo) &&
      !isProviderConfigured(providers.kimi) &&
      !isProviderConfigured(providers.minimax) &&
-@@ -302,6 +305,7 @@ export function isAnyUsageProviderFetching(providers: UsageProviderSnapshots): b
+@@ -302,6 +313,7 @@ export function isAnyUsageProviderFetching(providers: UsageProviderSnapshots): b
      providers.claude,
      providers.codex,
      providers.opencodeGo,
@@ -2407,22 +2431,68 @@ index c35421f1ece1c1c8a012cec5cf8772a171642ca9..87eccd4e4e828042da01178393d4dfa9
        id: 'opencode-go',
        icon: <OpenCodeGoIcon size={14} />,
 diff --git a/src/renderer/src/components/status-bar/composition/use-status-bar-controller.ts b/src/renderer/src/components/status-bar/composition/use-status-bar-controller.ts
-index ed705d1978d9e786bc0d1739f28daf46c2864912..2db4601b61b1a68b89bd2d7bbf2ff4c4456fa12c 100644
+index ed705d1978d9e786bc0d1739f28daf46c2864912..d764a8c4c0e3c3181103e6e4465b677e9fff74c9 100644
 --- a/src/renderer/src/components/status-bar/composition/use-status-bar-controller.ts
 +++ b/src/renderer/src/components/status-bar/composition/use-status-bar-controller.ts
-@@ -138,6 +138,7 @@ export function useStatusBarController(floatingTerminalOpen: boolean) {
+@@ -1,3 +1,4 @@
++import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+ import { runWithFinally } from '@/lib/run-with-finally'
+ import { useEffect, useRef, useState } from 'react'
+ import { useFloatingWorkspaceShortcutLabel } from '@/lib/keyboard/with-shortcut-hint'
+@@ -14,6 +15,7 @@ import {
+ } from './status-bar-agent-gating'
+ import {
+   buildStatusBarUsageSettings,
++  createPendingProviderSnapshot,
+   getVisibleUsageProvider,
+   isAnyUsageProviderFetching,
+   isUsageEmptyState
+@@ -134,10 +136,15 @@ export function useStatusBarController(floatingTerminalOpen: boolean) {
+     rateLimits.zcodePlanApiKeyConfigured
+   )
+   // Every meter the bar can show, including the ones the user unchecked.
++  const localWeb = !remoteOwned && usageMachine.pickedHostId === null &&
++    !isWebClientLocation() && statusBarItems.includes('gemini-web')
+   const availableUsageProviders = [
      cliUsage('claude', rateLimits.claude),
      cliUsage('codex', rateLimits.codex),
      cliUsage('gemini', rateLimits.gemini),
-+    visibleUsage('gemini-web', rateLimits.geminiWeb),
++    localWeb
++      ? rateLimits.geminiWeb ?? createPendingProviderSnapshot('gemini-web')
++      : visibleUsage('gemini-web', rateLimits.geminiWeb),
      antigravityAvailable ? visibleAntigravity : null,
      // Credentials establish usage for providers without a CLI check, even when the CLI is absent from PATH.
      visibleUsage('opencode-go', rateLimits.opencodeGo),
+@@ -166,7 +173,9 @@ export function useStatusBarController(floatingTerminalOpen: boolean) {
+   const awaitsReadings = remoteOwned || usageMachine.pickedHostId !== null || usageMenuOpen
+   // Shown meters whose machine has not answered; hidden ones never count as loading.
+   const pendingUsageProviders = awaitsReadings
+-    ? (ownerUsage.pendingProviders ?? []).filter((provider) => statusBarItems.includes(provider))
++    ? (ownerUsage.pendingProviders ?? []).filter(
++        (provider) => statusBarItems.includes(provider) && !(localWeb && provider === 'gemini-web')
++      )
+     : []
+   const answeredUsageProviders = rosterProviders.filter(
+     (p) => !pendingUsageProviders.includes(p.provider)
+@@ -180,7 +189,7 @@ export function useStatusBarController(floatingTerminalOpen: boolean) {
+   const usageLoading = pendingUsageProviders.length > 0
+   const usageSurface = usageAreaSurface({
+     pickedMachine: usageMachine.pickedHostId,
+-    empty: isUsageEmptyState(rateLimits, usageSettings),
++    empty: !localWeb && isUsageEmptyState(rateLimits, usageSettings),
+     hasMeters: hasVisibleUsageMeters,
+     menuOpen: usageMenuOpen,
+     loading: usageLoading
 diff --git a/src/renderer/src/components/status-bar/usage/StatusBarProviderSegment.tsx b/src/renderer/src/components/status-bar/usage/StatusBarProviderSegment.tsx
-index 1f603283155bb4635faf4aaacc91be64c81d17e3..75d73cf4bd526b78407243f7a1d12c43f551773e 100644
+index 1f603283155bb4635faf4aaacc91be64c81d17e3..03dbbad7b89344d750b65c2ce24fb997466cf0fc 100644
 --- a/src/renderer/src/components/status-bar/usage/StatusBarProviderSegment.tsx
 +++ b/src/renderer/src/components/status-bar/usage/StatusBarProviderSegment.tsx
-@@ -139,6 +139,8 @@ function getProviderLetter(provider: ProviderRateLimits['provider']): string {
+@@ -1,3 +1,4 @@
++import { geminiWebMeterLabel } from '../composition/status-bar-provider-visibility'
+ import { useAppStoreKey } from '@/store/use-app-store-keys'
+ import { resolveStatusBarUsageTemplate } from '../../../../../shared/status-bar/status-bar-usage-format'
+ import {
+@@ -139,6 +140,8 @@ function getProviderLetter(provider: ProviderRateLimits['provider']): string {
        return 'C'
      case 'gemini':
        return 'G'
@@ -2431,6 +2501,22 @@ index 1f603283155bb4635faf4aaacc91be64c81d17e3..75d73cf4bd526b78407243f7a1d12c43
      case 'opencode-go':
        return 'O'
      case 'kimi':
+@@ -277,6 +280,15 @@ export function ProviderSegment({
+   const hasData = p ? hasUsageData(p) || Boolean(p.apiSpend) : false
+ 
+   // Why static: unfocused windows never poll, so a pending chip's pulse would redraw the compositor indefinitely.
++  const webLabel = geminiWebMeterLabel(p)
++  if (webLabel) {
++    return (
++      <span className={chipClass} title={measuring ? undefined : `Gemini Web · ${webLabel}`}>
++        <ProviderIcon provider="gemini-web" size={12} />
++        <span className="text-muted-foreground">{webLabel}</span>
++      </span>
++    )
++  }
+   if (!p || p.status === 'idle' || (p.status === 'fetching' && !hasData)) {
+     return (
+       <span className={`${chipClass} text-muted-foreground`}>
 diff --git a/src/renderer/src/components/status-bar/usage/StatusBarUsageMenuPanel.tsx b/src/renderer/src/components/status-bar/usage/StatusBarUsageMenuPanel.tsx
 index c1bf3d568478dd91840b234723a473d5a46af1d4..721be2549d5f9b352da59e90d7b6e59d371b0637 100644
 --- a/src/renderer/src/components/status-bar/usage/StatusBarUsageMenuPanel.tsx

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { setImmediate as settle } from 'node:timers/promises'
 import { createWorker } from '../quota-plugin/src/worker.ts'
 import { paths, childEnv } from '../quota-plugin/src/shared.ts'
+import { readCache, status } from '../quota-plugin/src/quota.ts'
 
 const root = resolve(import.meta.dirname, '../_scratch/demo project')
 const settings = { projectRoot: root, nodePath: process.execPath, dataHome: join(root, 'data') }
@@ -106,6 +107,38 @@ test('worker invokes fixed scripts, redraws the bar and keeps only safe history'
   assert.equal(handlers.size + timers.size, 0)
 })
 
+test('bottom bar separates loading, refresh failure, sign-out and cached dual quotas', () => {
+  const now = new Date(at)
+  const loading = status(null, 'remaining', false, now, 'bar', true)
+  assert.equal(loading.text, 'Gemini Web 加载中')
+  assert.match(loading.tooltip, /正在加载/)
+
+  const failed = status(null, 'remaining', true, now, 'bar', false)
+  assert.equal(failed.text, 'Gemini Web 刷新失败')
+  assert.match(failed.tooltip, /刷新失败/)
+
+  const signedOutData = pool()
+  signedOutData.pool = signedOutData.pool.map(row => ({
+    ...row,
+    status: 'signed-out',
+    plan: '--',
+    current: null,
+    weekly: null
+  }))
+  const signedOut = readCache(signedOutData)
+  assert.ok(signedOut)
+  assert.equal(status(signedOut, 'remaining', false, now, 'bar').text, 'Gemini Web 未登录')
+
+  const cachedData = pool(1)
+  cachedData.pool[0].stale = true
+  const cached = readCache(cachedData)
+  assert.ok(cached)
+  const cachedStatus = status(cached, 'remaining', false, now, 'bar')
+  assert.match(cachedStatus.text, /缓存/)
+  assert.match(cachedStatus.text, /60%/)
+  assert.match(cachedStatus.text, /25%/)
+})
+
 test('bad requests cannot execute and failed or out-of-date results do not confirm a switch', async t => {
   const { invoke, model, calls } = await fixture(t, {data: pool(1, 5)})
   for (const [method, bad] of [['use', {target:'1'}], ['refresh',{slot:7}],
@@ -146,4 +179,31 @@ test('a directory change cancels in-flight work and prevents stale updates cross
   assert.equal(timers.size, 0)
   assert.deepEqual(invoke('quota.state').history, [])
   assert.equal(invoke('quota.state').snapshot, null)
+})
+
+test('first refresh can fail and recover in place without a prior pool', async t => {
+  const gate = Promise.withResolvers()
+  const {model, invoke, bars} = await fixture(t, {data:null, run:()=>gate.promise})
+  assert.equal(bars[0].text, 'Gemini Web 加载中')
+  gate.reject(Error('example failure'))
+  await settle()
+  assert.equal(bars.at(-1).text, 'Gemini Web 刷新失败')
+  assert.equal(invoke('quota.state').refreshing,false)
+  model.data = pool()
+  model.run = () => JSON.stringify(model.data)
+  await invoke('quota.refresh', {force:true})
+  assert.match(bars.at(-1).text,/60%.*25%/)
+  assert.doesNotMatch(bars.at(-1).text,/缓存|失败|加载/)
+  assert.equal(invoke('quota.state').failed,false)
+})
+
+test('cached measurements are labelled at startup, missing ones are never drawn as zero', async t => {
+  const gate = Promise.withResolvers()
+  const {bars} = await fixture(t, {run:()=>gate.promise})
+  assert.match(bars.at(-1).text,/缓存/)
+  const data = pool()
+  Object.assign(data.pool[0],{status:'unavailable',stale:true,current:null,weekly:null})
+  gate.resolve(JSON.stringify(data))
+  await settle()
+  assert.equal(bars.at(-1).text,'Gemini Web 刷新失败')
 })

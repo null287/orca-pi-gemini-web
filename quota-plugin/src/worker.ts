@@ -85,9 +85,9 @@ export function createWorker(deps: Dependencies) {
       if (!signal.aborted) orca.panels.post('quota.updated', state())
     }
 
-    async function paint() {
+    async function paint(checkingCache = false) {
       const { displayMode, barStyle } = options(settings)
-      const item = status(snapshot, displayMode, failed, deps.now(), barStyle)
+      const item = status(snapshot, displayMode, failed, deps.now(), barStyle, refreshing, checkingCache)
       if (!signal.aborted) await orca.host.call('statusBar.update', { id, ...item })
         .catch(() => orca.log('状态栏更新失败'))
       return item.text
@@ -126,7 +126,12 @@ export function createWorker(deps: Dependencies) {
       refreshing = !switching
       busySlot = slot ?? null
       message = ''
-      broadcast()
+      if (!snapshot && refreshing) {
+        failed = false
+        broadcast()
+        await paint()
+        if (request.signal.aborted) return '刷新已取消'
+      } else broadcast()
       const result = await collect(force, slot, switching).catch(() => null)
       if (request.signal.aborted) return '刷新已取消'
       // A stale file after a slot command cannot confirm the requested operation.
@@ -229,9 +234,12 @@ export function createWorker(deps: Dependencies) {
         snapshot = null
         history = []
         config = paths(next)
-        message = config ? '' : '请在插件设置中填写三个绝对路径'
+        refreshing = !!config
+        message = config ? '正在加载额度' : '请在插件设置中填写三个绝对路径'
         broadcast()
         if (config) {
+          await paint()
+          if (request.signal.aborted) return
           const [saved, past] = await Promise.all([
             deps.shared(config.pool).catch(() => null),
             orca.storage.get(config.historyKey).catch(() => null)
@@ -239,12 +247,12 @@ export function createWorker(deps: Dependencies) {
           if (request.signal.aborted) return
           snapshot = snapshotOf(saved)
           history = readHistory(past)
-          failed = !!snapshot
-          if (snapshot) message = '正在检查缓存'
+          message = snapshot ? '正在检查缓存' : '正在加载额度'
+          broadcast()
           schedule()
           stopWatching = deps.every(watch, 2000)
         }
-        await paint()
+        await paint(!!snapshot)
         if (!request.signal.aborted && config) void refresh()
       } else {
         if (previous.pollIntervalMinutes !== next.pollIntervalMinutes) schedule()
