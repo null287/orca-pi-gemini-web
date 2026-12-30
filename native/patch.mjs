@@ -8,11 +8,15 @@ const cwd=realpathSync(resolve(source))
 const env={...process.env}
 for(const k in env) if(/^GIT_/i.test(k)) delete env[k]
 const git = (...args)=>execFileSync('git',['--no-optional-locks',...args],{cwd,env,encoding:'utf8'}).trim()
-const base='d785a30f152398afcc3be6f59f7c3c41b3a38d4c'
-if(realpathSync(git('rev-parse','--show-toplevel'))!==cwd || git('rev-parse','HEAD')!==base)
-  throw Error('Expected a separate checkout of Orca 1.4.324 at '+base)
+const versions=new Map([
+  ['d785a30f152398afcc3be6f59f7c3c41b3a38d4c','1.4.324'],
+  ['34283ef696c52425cdcc9b72a966585890ca8aef','1.4.327']
+])
+const version=versions.get(git('rev-parse','HEAD'))
+if(realpathSync(git('rev-parse','--show-toplevel'))!==cwd || !version)
+  throw Error('Use a separate, supported Orca source checkout ('+[...versions.values()].join(', ')+'). For other versions use the independent Pi Web Meter plugin.')
 if(action!=='reverse' && git('status','--porcelain')) throw Error('Use a clean source checkout')
-const args = [...(action==='reverse'?['--reverse']:[]),join(import.meta.dirname,'orca-1.4.324.patch')]
+const args = [...(action==='reverse'?['--reverse']:[]),join(import.meta.dirname,'orca-'+version+'.patch')]
 git('apply','--check',...args)
 if(action!=='check') git('apply',...args)
-console.log('OK',action)
+console.log('OK',version,action)

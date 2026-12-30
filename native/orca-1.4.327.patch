@@ -1,0 +1,2922 @@
+diff --git a/src/main/ipc/lazy-rate-limits-handlers.ts b/src/main/ipc/lazy-rate-limits-handlers.ts
+index f340678e304e9d8d0e641d88c30e7babe861c69f..2f7c97455c1b83146e23f7e3876c131f0a225c6f 100644
+--- a/src/main/ipc/lazy-rate-limits-handlers.ts
++++ b/src/main/ipc/lazy-rate-limits-handlers.ts
+@@ -16,6 +16,13 @@ const RATE_LIMIT_IPC_CHANNELS = [
+   'rateLimits:fetchInactiveAntigravityAccounts',
+   'rateLimits:refreshGrok',
+   'rateLimits:refreshKimi',
++  'rateLimits:refreshGeminiWeb',
++  'rateLimits:switchGeminiWebSlot',
++  'rateLimits:startGeminiWebLogin',
++  'rateLimits:getGeminiWebLogin',
++  'rateLimits:submitGeminiWebLoginCallback',
++  'rateLimits:cancelGeminiWebLogin',
++  'rateLimits:logoutGeminiWebSlot',
+   'rateLimits:refreshCursor',
+   'rateLimits:refreshCopilot',
+   'rateLimits:refreshOpenCodeGo',
+diff --git a/src/main/ipc/rate-limits.ts b/src/main/ipc/rate-limits.ts
+index e32b6f119b3875ab74d0e2004b4ff3ea025a9e4f..f249a1f719f03baec2eacd5d810eb3ac13e6d022 100644
+--- a/src/main/ipc/rate-limits.ts
++++ b/src/main/ipc/rate-limits.ts
+@@ -11,6 +11,10 @@ import type { CodexAccountService } from '../codex-accounts/service'
+ import type { GlobalSettings } from '../../shared/settings/global-settings-types'
+ import { getSelectedClaudeAccountIdForTarget } from '../claude-accounts/selection/runtime-selection'
+ import { getSelectedCodexAccountIdForTarget } from '../codex-accounts/account-management/runtime-selection'
++import {
++  validateGeminiWebSlot,
++  validateGeminiWebTarget
++} from '../rate-limits/providers/gemini-web/gemini-web'
+ import type { IpcHandleRegistrar } from './lazy-ipc-handle-group'
+ import { withCodexUsageRetry } from '../rate-limits/providers/codex/codex-usage-refresh-retry'
+ 
+@@ -66,6 +70,25 @@ export function registerRateLimitHandlers(
+   )
+   ipc.handle('rateLimits:refreshGrok', () => rateLimits.refreshGrok())
+   ipc.handle('rateLimits:refreshKimi', () => rateLimits.refreshKimi())
++  ipc.handle('rateLimits:refreshGeminiWeb', () => rateLimits.refreshGeminiWeb())
++  ipc.handle('rateLimits:switchGeminiWebSlot', (_event, target: unknown) =>
++    rateLimits.switchGeminiWebSlot(validateGeminiWebTarget(target))
++  )
++  ipc.handle('rateLimits:startGeminiWebLogin', (_event, slot: unknown) =>
++    rateLimits.startGeminiWebLogin(validateGeminiWebSlot(slot))
++  )
++  ipc.handle('rateLimits:getGeminiWebLogin', (_event, flowId: string) =>
++    rateLimits.getGeminiWebLogin(flowId)
++  )
++  ipc.handle('rateLimits:submitGeminiWebLoginCallback', (_event, flowId: string, url: string) =>
++    rateLimits.submitGeminiWebLoginCallback(flowId, url)
++  )
++  ipc.handle('rateLimits:cancelGeminiWebLogin', (_event, flowId: string) =>
++    rateLimits.cancelGeminiWebLogin(flowId)
++  )
++  ipc.handle('rateLimits:logoutGeminiWebSlot', (_event, slot: unknown) =>
++    rateLimits.logoutGeminiWebSlot(validateGeminiWebSlot(slot))
++  )
+   ipc.handle('rateLimits:refreshCursor', () =>
+     rateLimits.refreshCursor({ desktopPrompt: process.platform === 'darwin' })
+   )
+diff --git a/src/main/providers/accounts/provider-usage-policy.ts b/src/main/providers/accounts/provider-usage-policy.ts
+index e377593be409dd812c31605f3ab4ded97f15f504..20cb1c3f59531537f842d26fb38963cac5a34045 100644
+--- a/src/main/providers/accounts/provider-usage-policy.ts
++++ b/src/main/providers/accounts/provider-usage-policy.ts
+@@ -82,6 +82,7 @@ export function resolveProviderUsagePolicy(
+         ? 'enabled'
+         : 'disabled'
+     case 'minimax':
++    case 'gemini-web':
+     case 'deepseek':
+       return usageSurfaceShown ? 'enabled' : 'disabled'
+     case 'zcode':
+diff --git a/src/main/rate-limits/providers/gemini-web/gemini-web-login.ts b/src/main/rate-limits/providers/gemini-web/gemini-web-login.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff8d3944718a9a3a41aee8eeae2ce2091e2a22bd
+--- /dev/null
++++ b/src/main/rate-limits/providers/gemini-web/gemini-web-login.ts
+@@ -0,0 +1,290 @@
++import { spawn } from 'node:child_process'
++import { randomUUID } from 'node:crypto'
++import { createInterface } from 'node:readline'
++import {
++  GEMINI_WEB_SLOTS as slots,
++  type GeminiWebLoginFlowState,
++  type GeminiWebSlot
++} from '../../../../shared/agent-usage/rate-limits/rate-limit-types'
++
++type LoginOptions = {
++  paths: () => { node: string; accounts: string }
++  parsePlan: (value: unknown) => string | null
++  timestamp: (value: unknown) => number | null
++  validateSlot: (value: unknown) => GeminiWebSlot
++}
++
++function loginUrl(value: unknown): string | null {
++  if (typeof value !== 'string' || !value.startsWith('https://') || value.length > 8192) {
++    return null
++  }
++  try {
++    const url = new URL(value)
++    if (url.username || url.password || url.hash || /@/.test(decodeURIComponent(value))) {
++      return null
++    }
++    for (const key of url.searchParams.keys()) {
++      if (/token|secret|password|cookie|login_hint|^code$/i.test(key)) {
++        return null
++      }
++    }
++    return url.href
++  } catch {
++    return null
++  }
++}
++
++function launchLogin(slot: GeminiWebSlot, paths: LoginOptions['paths']) {
++  const { node, accounts } = paths()
++  return spawn(node, [accounts, 'login-flow', String(slot), '--accept-terms'], {
++    windowsHide: true,
++    stdio: ['pipe', 'pipe', 'ignore']
++  })
++}
++
++type Login = {
++  child: ReturnType<typeof launchLogin>
++  snapshot: GeminiWebLoginFlowState
++  sourceId?: string
++  link?: string
++  timer?: NodeJS.Timeout
++  reply?: (state: GeminiWebLoginFlowState) => void
++}
++
++function active({ state }: GeminiWebLoginFlowState): boolean {
++  return state === 'starting' || state === 'pending' || state === 'finalizing'
++}
++
++const clearError = { errorCode: null, errorMessage: null }
++const failed = {
++  state: 'failed',
++  errorCode: 'login-failed',
++  errorMessage: '无法完成登录，请重试。'
++} as const
++
++export class GeminiWebLoginFlow {
++  private current?: Login
++  private readonly children = new Set<Login>()
++
++  constructor(
++    private readonly options: LoginOptions,
++    private readonly onCompleted?: () => void
++  ) {}
++
++  getLogin(flowId?: string): GeminiWebLoginFlowState | null {
++    const state = this.current?.snapshot
++    return state && (flowId === undefined || flowId === state.flowId) ? { ...state } : null
++  }
++
++  private change(login: Login, patch: Partial<GeminiWebLoginFlowState>): void {
++    if (this.current !== login || !active(login.snapshot)) {
++      return
++    }
++    const next = { ...login.snapshot, ...patch }
++    login.snapshot = next
++    if (next.state !== 'pending') {
++      next.authorizationUrl = null
++    }
++    if (!active(next)) {
++      login.link = undefined
++      clearTimeout(login.timer)
++      login.timer = setTimeout(() => login.child.kill('SIGKILL'), 750)
++      login.timer.unref()
++    }
++    login.reply?.({ ...next })
++    login.reply = undefined
++    if (next.state === 'completed') {
++      this.onCompleted?.()
++    }
++  }
++
++  private receive(login: Login, line: string): void {
++    if (login !== this.current || !active(login.snapshot)) {
++      return
++    }
++    let event: Record<string, unknown>
++    try {
++      event = JSON.parse(line)
++    } catch {
++      return
++    }
++    if (
++      !event ||
++      typeof event !== 'object' ||
++      event.slot !== login.snapshot.slot ||
++      typeof event.flowId !== 'string' ||
++      !event.flowId ||
++      (login.sourceId && event.flowId !== login.sourceId)
++    ) {
++      return
++    }
++    const state = login.snapshot.state
++    switch (event.event) {
++      case 'ready': {
++        if (state !== 'starting') {
++          return
++        }
++        const authorizationUrl = loginUrl(event.authorizationUrl)
++        if (!authorizationUrl) {
++          this.change(login, failed)
++          return
++        }
++        // Keep the helper's opaque identifier out of the renderer.
++        login.sourceId = event.flowId
++        login.link = authorizationUrl
++        const expiresAt = this.options.timestamp(event.expiresAt)
++        clearTimeout(login.timer)
++        const ttl = Math.min(30 * 60_000, (expiresAt ?? Date.now() + 10 * 60_000) - Date.now())
++        login.timer = setTimeout(() => this.expire(login), Math.max(0, ttl))
++        this.change(login, { state: 'pending', authorizationUrl, expiresAt })
++        break
++      }
++      case 'finalizing':
++        if (state === 'pending') {
++          clearTimeout(login.timer)
++          login.timer = setTimeout(() => this.change(login, failed), 120_000)
++          this.change(login, { state: 'finalizing', ...clearError })
++        }
++        break
++      case 'completed':
++        if (state === 'starting') {
++          return
++        }
++        this.change(login, {
++          state: 'completed',
++          plan: this.options.parsePlan(event.plan),
++          duplicateSlot: slots.find((n) => n === event.duplicateSlot) ?? null,
++          ...clearError
++        })
++        break
++      case 'callback-error':
++        if (login.link) {
++          if (state === 'finalizing') {
++            clearTimeout(login.timer)
++            const ttl = (login.snapshot.expiresAt ?? Date.now() + 60_000) - Date.now()
++            login.timer = setTimeout(
++              () => this.expire(login),
++              Math.max(0, Math.min(ttl, 30 * 60_000))
++            )
++          }
++          this.change(login, {
++            state: 'pending',
++            authorizationUrl: login.link,
++            errorCode: 'callback-error',
++            errorMessage: '回调链接无效，请从浏览器地址栏重新复制完整链接。'
++          })
++        }
++        break
++      case 'failed':
++        this.change(login, failed)
++        break
++      case 'expired':
++        this.expire(login)
++        break
++      case 'cancelled':
++        this.change(login, { state: 'cancelled', ...clearError })
++    }
++  }
++
++  private expire(login: Login): void {
++    this.change(login, {
++      state: 'expired',
++      errorCode: 'expired',
++      errorMessage: '登录链接已过期，请重新添加账号。'
++    })
++  }
++
++  async startLogin(slot: GeminiWebSlot): Promise<GeminiWebLoginFlowState> {
++    this.options.validateSlot(slot)
++    this.dispose()
++    const snapshot: GeminiWebLoginFlowState = {
++      flowId: randomUUID(),
++      slot,
++      state: 'starting',
++      authorizationUrl: null,
++      expiresAt: null,
++      plan: null,
++      duplicateSlot: null,
++      ...clearError
++    }
++    let child: ReturnType<typeof launchLogin>
++    try {
++      child = launchLogin(slot, this.options.paths)
++    } catch {
++      return { ...snapshot, ...failed }
++    }
++    const login: Login = { child, snapshot }
++    this.current = login
++    this.children.add(login)
++    const fail = () => this.change(login, failed)
++    child.on('error', fail)
++    child.stdin.on('error', fail)
++    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
++    lines.on('error', fail)
++    lines.on('line', (line) => this.receive(login, line))
++    child.once('close', () => {
++      fail()
++      clearTimeout(login.timer)
++      this.children.delete(login)
++      lines.close()
++    })
++    login.timer = setTimeout(fail, 15_000)
++    return new Promise((resolve) => {
++      login.reply = resolve
++    })
++  }
++
++  async submitCallback(flowId: string, callbackUrl: string): Promise<GeminiWebLoginFlowState> {
++    const login = this.current
++    if (
++      !login ||
++      login.snapshot.flowId !== flowId ||
++      login.snapshot.state !== 'pending' ||
++      login.reply
++    ) {
++      throw new Error('Invalid Gemini Web login')
++    }
++    if (typeof callbackUrl !== 'string' || !callbackUrl.trim() || callbackUrl.length > 8192) {
++      throw new Error('Invalid Gemini Web callback')
++    }
++    return new Promise((resolve) => {
++      const timer = setTimeout(
++        () =>
++          this.change(login, {
++            errorCode: 'callback-timeout',
++            errorMessage: '未收到回调确认，请重试。'
++          }),
++        15_000
++      )
++      login.reply = (state) => {
++        clearTimeout(timer)
++        resolve(state)
++      }
++      login.child.stdin.write(
++        `${JSON.stringify({ command: 'callback', url: callbackUrl.trim() })}\n`
++      )
++    })
++  }
++
++  cancelLogin(flowId?: string): GeminiWebLoginFlowState | null {
++    const login = this.current
++    if (!login || !this.getLogin(flowId)) {
++      return null
++    }
++    if (active(login.snapshot)) {
++      this.change(login, { state: 'cancelled', ...clearError })
++      login.child.stdin.write('{"command":"cancel"}\n')
++    }
++    return { ...login.snapshot }
++  }
++
++  dispose(): void {
++    this.cancelLogin()
++    this.current = undefined
++    for (const login of this.children) {
++      clearTimeout(login.timer)
++      login.child.kill('SIGKILL')
++    }
++    this.children.clear()
++  }
++}
+diff --git a/src/main/rate-limits/providers/gemini-web/gemini-web.test.ts b/src/main/rate-limits/providers/gemini-web/gemini-web.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ed6d4bdce2fe09c1612a91095caa58b35a6686c4
+--- /dev/null
++++ b/src/main/rate-limits/providers/gemini-web/gemini-web.test.ts
+@@ -0,0 +1,311 @@
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
++import { join } from 'node:path'
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
++import { UsageReadingsStore } from '../../readings/usage-readings-store'
++import { RateLimitService } from '../../service/rate-limit-service'
++import { applyDefaultOnStatusBarItems } from '../../../../shared/status-bar/status-bar-defaults'
++import {
++  fetchGeminiWeb,
++  GeminiWebLoginManager,
++  logoutGeminiWebSlot,
++  parseGeminiWebPool,
++  switchGeminiWebSlot,
++  validateGeminiWebTarget
++} from './gemini-web'
++
++vi.mock('../grok/grok-auth', () => ({ readGrokAuthSession: () => ({ status: 'missing' }) }))
++vi.mock('../../service/service-window-lifecycle', () => ({
++  readPersistedCredentialFlags: async () => ({
++    minimaxCookieConfigured: false,
++    minimaxApiKeyConfigured: false,
++    zcodePlanApiKeyConfigured: false,
++    deepseekApiKeyConfigured: false
++  })
++}))
++
++const signal = new AbortController().signal
++const updatedAt = new Date().toISOString()
++const reset = new Date(Date.now() + 60_000).toISOString()
++const row = {
++  slot: 1,
++  plan: 'pro',
++  account: 'private@example.invalid',
++  status: 'ready',
++  updatedAt,
++  current: { remaining: 75, reset, token: 'secret' },
++  weekly: { used: 80 },
++  cookie: 'secret'
++}
++const raw = {
++  activeSlot: 1,
++  updatedAt,
++  account: 'secret',
++  pool: [
++    row,
++    { ...row, slot: 2, plan: 'secret', current: { used: 90 } },
++    { slot: 3, status: 'signed-out' }
++  ]
++}
++
++describe('Gemini Web local pool', () => {
++  let dir: string
++  let cache: string
++  beforeEach(() => {
++    dir = mkdtempSync(join(process.cwd(), '.gemini-web-test-'))
++    mkdirSync(join(dir, 'runtime'))
++    cache = join(dir, 'runtime', 'pool.json')
++    vi.stubEnv('ORCA_PI_WEB_HOME', dir)
++    vi.stubEnv('ORCA_GEMINI_WEB_PI_DIR', dir)
++    vi.stubEnv('ORCA_GEMINI_WEB_NODE', process.execPath)
++    vi.stubEnv('ORCA_GEMINI_WEB_CLI', join(dir, 'fake cli.js'))
++  })
++  afterEach(() => {
++    vi.unstubAllEnvs()
++    rmSync(dir, { recursive: true, force: true })
++  })
++
++  it('projects only trusted fields and maps both active windows without requiring the CLI', async () => {
++    writeFileSync(cache, JSON.stringify(raw))
++    const result = await fetchGeminiWeb(signal)
++    expect(result.limits).toMatchObject({
++      provider: 'gemini-web',
++      status: 'ok',
++      planType: '#1 · Pro',
++      usageMetadata: { source: 'web' },
++      session: { usedPercent: 25, windowMinutes: 300, resetsAt: Date.parse(reset) },
++      weekly: { usedPercent: 80, windowMinutes: 10080, resetsAt: null }
++    })
++    expect(result.pool?.pool.map((r) => r.status)).toEqual([
++      'ready',
++      'ready',
++      'signed-out',
++      'signed-out',
++      'signed-out',
++      'signed-out'
++    ])
++    expect(JSON.stringify(result)).not.toMatch(/secret|private|cookie|token|"account"|example/i)
++    expect(parseGeminiWebPool({ ...raw, activeSlot: 5 })).toBeNull()
++    expect(parseGeminiWebPool({ ...raw, pool: [row, row] })).toBeNull()
++  })
++
++  it('fails closed for missing tools, malformed cache and untrusted slot arguments', async () => {
++    writeFileSync(cache, '{')
++    expect((await fetchGeminiWeb(signal)).limits).toMatchObject({
++      status: 'unavailable',
++      usageMetadata: { failureKind: 'missing-credentials' }
++    })
++    for (const value of ['0', '1', 0, 7, true, null, 'auto --help', [2], {}, '1 & dir']) {
++      expect(() => validateGeminiWebTarget(value)).toThrow('Invalid Gemini Web slot')
++    }
++    await expect(fetchGeminiWeb(AbortSignal.abort(), true)).rejects.toThrow()
++  })
++
++  it('pads legacy four-slot caches and preserves both new slots', () => {
++    const legacy = [...raw.pool, { slot: 4, status: 'cooldown' }]
++    expect(parseGeminiWebPool({ ...raw, pool: legacy })?.pool.slice(4)).toMatchObject([
++      { slot: 5, status: 'signed-out' },
++      { slot: 6, status: 'signed-out' }
++    ])
++    const pool = [...legacy, { ...row, slot: 5, status: 'exhausted' }, { ...row, slot: 6 }]
++    expect(parseGeminiWebPool({ ...raw, pool, activeSlot: 6 })?.pool[4].status).toBe('exhausted')
++    expect(validateGeminiWebTarget(6)).toBe(6)
++    expect(validateGeminiWebTarget(5)).toBe(5)
++  })
++
++  function installHelper(url = 'https://accounts.google.com/o/oauth2/auth?state=demo') {
++    writeFileSync(
++      join(dir, 'accounts.mjs'),
++      `
++      import {writeFileSync} from 'node:fs'
++      import {createInterface} from 'node:readline'
++      const [command,id] = process.argv.slice(2)
++      const slot = Number(id)
++      const save = status => writeFileSync(new URL('./runtime/pool.json',import.meta.url),
++        JSON.stringify({activeSlot:1, updatedAt:Date.now(),pool:[${JSON.stringify(row)}, {...${JSON.stringify(row)}, slot,status}]}))
++      if(command === 'logout') {
++        save('signed-out')
++        process.exit(0)
++      }
++      if(command !== 'login-flow' || process.argv[4] !== '--accept-terms') process.exit(1)
++      const emit = (event,data) => console.log(JSON.stringify({event,slot,flowId:'private@example.invalid',
++        code:'private', message:'C:/private/example', ...data}))
++      console.error('secret')
++      if(slot===3) process.exit(2)
++      if(slot===4) emit('failed')
++      else emit('ready',{authorizationUrl:${JSON.stringify(url)},expiresAt:new Date(Date.now()+60_000).toISOString()})
++      createInterface({input:process.stdin}).on('line',line=>{
++        const data=JSON.parse(line)
++        if(data.command==='cancel') process.exit(0)
++        if(data.command!=='callback'||data.url!=='http://localhost:9876/?code=demo') {
++          emit('callback-error')
++          return
++        }
++        emit('finalizing')
++        save('ready')
++        emit('completed',{plan:'pro',duplicateSlot:2})
++      })
++    `
++    )
++  }
++
++  it('keeps invalid callbacks retryable, binds events to the live flow and reloads completed logins', async () => {
++    installHelper()
++    const service = new RateLimitService()
++    try {
++      const first = await service.startGeminiWebLogin(5)
++      expect(first).toMatchObject({
++        slot: 5,
++        state: 'pending',
++        authorizationUrl: expect.stringMatching(/^https:/)
++      })
++      const second = await service.startGeminiWebLogin(6)
++      expect(service.cancelGeminiWebLogin(first.flowId)).toBeNull()
++      await expect(service.submitGeminiWebLoginCallback(first.flowId, 'bad')).rejects.toThrow()
++      for (const invalid of ['', '  ', 'x'.repeat(8193)]) {
++        await expect(service.submitGeminiWebLoginCallback(second.flowId, invalid)).rejects.toThrow()
++      }
++      const rejected = await service.submitGeminiWebLoginCallback(
++        second.flowId,
++        'http://localhost:1/'
++      )
++      expect(rejected).toMatchObject({ state: 'pending', errorCode: 'callback-error' })
++      expect(JSON.stringify(rejected)).not.toMatch(/secret|private|example\.invalid/)
++      const next = await service.submitGeminiWebLoginCallback(
++        second.flowId,
++        'http://localhost:9876/?code=demo'
++      )
++      expect(next).toMatchObject({
++        state: 'finalizing',
++        authorizationUrl: null,
++        errorMessage: null
++      })
++      await vi.waitFor(async () => {
++        expect(service.getGeminiWebLogin(second.flowId)).toMatchObject({
++          state: 'completed',
++          slot: 6,
++          duplicateSlot: 2,
++          plan: 'Pro'
++        })
++        expect((await service.getState()).geminiWebPool?.pool[5].status).toBe('ready')
++      })
++      expect((await service.logoutGeminiWebSlot(6)).geminiWebPool?.pool[5].status).toBe(
++        'signed-out'
++      )
++      await expect(logoutGeminiWebSlot(1, signal)).rejects.toThrow('Protected')
++      await service.startGeminiWebLogin(2)
++      expect(service.cancelGeminiWebLogin()?.state).toBe('cancelled')
++      await service.startGeminiWebLogin(2)
++    } finally {
++      service.stop()
++    }
++    expect(service.getGeminiWebLogin()).toBeNull()
++  })
++
++  it('fails closed on helper exits, unsafe links and untrusted slots', async () => {
++    const manager = new GeminiWebLoginManager()
++    try {
++      installHelper()
++      for (const slot of [3, 4] as const) {
++        const result = await manager.startLogin(slot)
++        expect(result.state).toBe('failed')
++        expect(JSON.stringify(result)).not.toMatch(/private|secret/)
++      }
++      for (const url of [
++        'http://example.invalid',
++        'https://a:b@example.invalid',
++        'https://example.invalid/?access_token=secret'
++      ]) {
++        installHelper(url)
++        expect(await manager.startLogin(6)).toMatchObject({
++          state: 'failed',
++          authorizationUrl: null
++        })
++      }
++      await expect(manager.startLogin(7 as never)).rejects.toThrow('Invalid')
++      await expect(logoutGeminiWebSlot(7 as never, signal)).rejects.toThrow('Invalid')
++    } finally {
++      manager.dispose()
++    }
++  })
++
++  it('executes only the local scripts and rereads the selected slot for manual and auto switching', async () => {
++    writeFileSync(join(dir, 'fake cli.js'), '')
++    writeFileSync(cache, JSON.stringify({ ...raw, updatedAt: Date.now() - 301_000 }))
++    const write = `import {writeFileSync} from 'node:fs'
++      const save = activeSlot => writeFileSync(new URL('./runtime/pool.json', import.meta.url),
++        JSON.stringify({...${JSON.stringify(raw)}, activeSlot, updatedAt: Date.now()}))
++    `
++    writeFileSync(
++      join(dir, 'quota.mjs'),
++      `${write}
++      if(process.argv[2] !== '--collect' || !process.argv[3].endsWith('fake cli.js')) process.exit(1)
++      save(process.argv[4] === '--force' ? 1 : 2)`
++    )
++    writeFileSync(
++      join(dir, 'accounts.mjs'),
++      `${write}
++      if(process.argv[2] !== 'use') process.exit(1)
++      save(process.argv[3] === 'auto' ? 1 : Number(process.argv[3]))`
++    )
++    expect((await fetchGeminiWeb(signal)).pool?.activeSlot).toBe(2)
++    writeFileSync(cache, JSON.stringify({
++      ...raw, updatedAt: Date.now(), pool: [{ ...row, updatedAt: Date.now() - 301_000 }]
++    }))
++    expect((await fetchGeminiWeb(signal)).pool?.activeSlot).toBe(2)
++    expect((await fetchGeminiWeb(signal, true)).pool?.activeSlot).toBe(1)
++    expect((await switchGeminiWebSlot(2, signal)).limits.session?.usedPercent).toBe(90)
++    expect((await switchGeminiWebSlot('auto', signal)).pool?.activeSlot).toBe(1)
++
++    const service = new RateLimitService()
++    const store = new UsageReadingsStore(join(dir, 'service-history.json'))
++    service.setReadingsStore(store)
++    try {
++      const [refreshed, switched] = await Promise.all([
++        service.refreshGeminiWeb(),
++        service.switchGeminiWebSlot(2)
++      ])
++      expect(refreshed.geminiWebPool?.activeSlot).toBe(1)
++      expect(switched.geminiWebPool?.activeSlot).toBe(2)
++      expect(switched.geminiWeb?.session?.usedPercent).toBe(90)
++      expect(switched.gemini).toBeNull()
++      const { series } = await service.getUsageReadings('local')
++      expect(series['local|gemini-web|slot-2|session']?.points[0][1]).toBe(90)
++      expect(series['local|gemini-web|slot-1|weekly']?.points[0][1]).toBe(80)
++      await store.flush()
++    } finally {
++      service.stop()
++    }
++  })
++
++  it('persists good readings in separate per-slot series and excludes stale data', async () => {
++    const file = join(dir, 'history.json')
++    const store = new UsageReadingsStore(file)
++    await store.getSnapshot()
++    for (const slot of [1, 2]) {
++      writeFileSync(cache, JSON.stringify({ ...raw, activeSlot: slot }))
++      const { limits } = await fetchGeminiWeb(signal)
++      expect(store.recordProviderLimits('local', limits)).toBe(true)
++    }
++    writeFileSync(cache, JSON.stringify({ ...raw, pool: [{ ...row, stale: true }] }))
++    expect(store.recordProviderLimits('local', (await fetchGeminiWeb(signal)).limits)).toBe(false)
++    await store.flush()
++    store.stop()
++    const reloaded = new UsageReadingsStore(file)
++    const { series } = await reloaded.getSnapshot()
++    reloaded.stop()
++    expect(Object.keys(series)).toHaveLength(4)
++    expect(
++      Object.values(series)
++        .map((s) => s.points[0][1])
++        .sort()
++    ).toEqual([25, 80, 80, 90])
++  })
++
++  it('migrates saved profiles once and preserves an explicit removal', () => {
++    const first = applyDefaultOnStatusBarItems({ statusBarItems: ['gemini'] })
++    expect(first.items).toContain('gemini-web')
++    expect(
++      applyDefaultOnStatusBarItems({ ...first.flags, statusBarItems: ['gemini'] }).items
++    ).toEqual(['gemini'])
++  })
++})
+diff --git a/src/main/rate-limits/providers/gemini-web/gemini-web.ts b/src/main/rate-limits/providers/gemini-web/gemini-web.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1b4dca140a89bd7d669fc28765d3879fe777b625
+--- /dev/null
++++ b/src/main/rate-limits/providers/gemini-web/gemini-web.ts
+@@ -0,0 +1,235 @@
++import { execFile } from 'node:child_process'
++import { GeminiWebLoginFlow } from './gemini-web-login'
++import { access, readFile } from 'node:fs/promises'
++import { homedir } from 'node:os'
++import { join } from 'node:path'
++import { promisify } from 'node:util'
++import { GEMINI_WEB_SLOTS as slots } from '../../../../shared/agent-usage/rate-limits/rate-limit-types'
++import type {
++  GeminiWebPoolSummary,
++  GeminiWebSlot,
++  GeminiWebTarget,
++  ProviderRateLimits,
++  RateLimitWindow
++} from '../../../../shared/agent-usage/rate-limits/rate-limit-types'
++
++const run = promisify(execFile)
++const statuses = [
++  'ready',
++  'signed-out',
++  'terms',
++  'unavailable',
++  'cooldown',
++  'exhausted',
++  'unsupported'
++] as const
++const tiers = ['Free', 'Basic', 'Plus', 'Pro', 'Ultra']
++type Snapshot = { limits: ProviderRateLimits; pool: GeminiWebPoolSummary | null }
++
++function paths() {
++  const home = process.env.ORCA_PI_WEB_HOME || join(homedir(), '.orca-pi-web')
++  const dir = process.env.ORCA_GEMINI_WEB_PI_DIR || join(home, 'project', 'bridge')
++  return {
++    node: process.env.ORCA_GEMINI_WEB_NODE || 'node',
++    cli: process.env.ORCA_GEMINI_WEB_CLI ||
++      join(dir, '..', 'node_modules', 'mcp-gemini-app', 'extensions', 'mcp', 'cli.js'),
++    quota: join(dir, 'quota.mjs'),
++    accounts: join(dir, 'accounts.mjs'),
++    cache: join(home, 'runtime', 'pool.json')
++  }
++}
++
++function timestamp(value: unknown): number | null {
++  const ms = typeof value === 'string' ? Date.parse(value) : value
++  return typeof ms === 'number' && Number.isSafeInteger(ms) && ms > 0 && ms <= 8.64e15 ? ms : null
++}
++
++function record(value: unknown): value is Record<string, unknown> {
++  return typeof value === 'object' && value !== null && !Array.isArray(value)
++}
++
++function quotaWindow(value: unknown, windowMinutes: number): RateLimitWindow | null {
++  if (!record(value)) {
++    return null
++  }
++  const usedPercent = typeof value.remaining === 'number' ? 100 - value.remaining : value.used
++  if (typeof usedPercent !== 'number' || !(usedPercent >= 0 && usedPercent <= 100)) {
++    return null
++  }
++  return { usedPercent, windowMinutes, resetsAt: timestamp(value.reset), resetDescription: null }
++}
++
++function parsePlan(plan: unknown): string | null {
++  return (
++    tiers.find((tier) => typeof plan === 'string' && tier.toLowerCase() === plan.toLowerCase()) ??
++    null
++  )
++}
++
++function parseSlot(slot: GeminiWebSlot, row: Record<string, unknown>) {
++  return {
++    slot,
++    plan: parsePlan(row.plan),
++    status: statuses.find((s) => row.status === s) ?? 'unavailable',
++    current: quotaWindow(row.current, 300),
++    weekly: quotaWindow(row.weekly, 10080),
++    updatedAt: timestamp(row.updatedAt),
++    cooldownUntil: timestamp(row.cooldownUntil),
++    stale: row.stale === true
++  }
++}
++
++// Never forward arbitrary strings or nested objects from the account cache.
++export function parseGeminiWebPool(raw: unknown): GeminiWebPoolSummary | null {
++  if (!record(raw) || !Array.isArray(raw.pool) || raw.pool.length > slots.length) {
++    return null
++  }
++  const activeSlot = slots.find((n) => n === raw.activeSlot)
++  const updatedAt = timestamp(raw.updatedAt)
++  const rows = raw.pool.filter(record)
++  if (!activeSlot || !updatedAt || rows.filter((r) => r.slot === activeSlot).length !== 1) {
++    return null
++  }
++  const pool = slots.map((slot) =>
++    parseSlot(slot, rows.find((r) => r.slot === slot) ?? { status: 'signed-out' })
++  )
++  return { activeSlot, pool, updatedAt }
++}
++
++async function readPool(file: string): Promise<GeminiWebPoolSummary | null> {
++  try {
++    return parseGeminiWebPool(JSON.parse(await readFile(file, 'utf8')))
++  } catch {
++    return null
++  }
++}
++
++function snapshot(pool: GeminiWebPoolSummary | null): Snapshot {
++  const active = pool?.pool.find((r) => r.slot === pool.activeSlot)
++  const available =
++    active &&
++    (active.status === 'ready' || active.status === 'cooldown' || active.status === 'exhausted')
++  const measured = available && (active.current || active.weekly)
++  const stale = active?.stale === true
++  return {
++    pool,
++    limits: {
++      provider: 'gemini-web',
++      session: available ? active.current : null,
++      weekly: available ? active.weekly : null,
++      planType: active ? [`#${active.slot}`, active.plan].filter(Boolean).join(' · ') : null,
++      updatedAt: active?.updatedAt ?? pool?.updatedAt ?? Date.now(),
++      status: measured && !stale ? 'ok' : pool ? 'error' : 'unavailable',
++      error: pool && (!measured || stale) ? 'Gemini Web usage unavailable' : null,
++      usageMetadata: {
++        source: 'web',
++        ...(active
++          ? {
++              readingAccount: {
++                accountId: `slot-${active.slot}`,
++                runtime: 'host' as const,
++                wslDistro: null
++              }
++            }
++          : {}),
++        ...(!pool
++          ? { failureKind: 'missing-credentials' as const }
++          : !measured || stale
++            ? { failureKind: 'usage-unavailable' as const }
++            : {})
++      }
++    }
++  }
++}
++
++export async function fetchGeminiWeb(signal: AbortSignal, force = false): Promise<Snapshot> {
++  const { node, cli, quota, cache } = paths()
++  const cached = await readPool(cache)
++  // Choosing a slot writes the pool without taking a new measurement.
++  const now = Date.now()
++  const fresh = (at: number | null | undefined) =>
++    at != null && at <= now && now - at < 300_000
++  if (!force && cached && fresh(cached.updatedAt) && cached.pool.every(
++    (r) => !['ready', 'unsupported'].includes(r.status) ||
++      (!r.stale && r.current && r.weekly && fresh(r.updatedAt))
++  )) {
++    return snapshot(cached)
++  }
++  try {
++    signal.throwIfAborted()
++    await Promise.all([access(quota), access(cli)])
++    await run(node, [quota, '--collect', cli, ...(force ? ['--force'] : [])], {
++      timeout: 150_000,
++      windowsHide: true,
++      signal
++    })
++    return snapshot(await readPool(cache))
++  } catch {
++    signal.throwIfAborted()
++    return snapshot(null)
++  }
++}
++
++export function validateGeminiWebSlot(value: unknown): GeminiWebSlot {
++  const slot = slots.find((n) => n === value)
++  if (!slot) {
++    throw new Error('Invalid Gemini Web slot')
++  }
++  return slot
++}
++
++export function validateGeminiWebTarget(target: unknown): GeminiWebTarget {
++  return target === 'auto' ? target : validateGeminiWebSlot(target)
++}
++
++export async function readGeminiWebSnapshot(): Promise<Snapshot> {
++  return snapshot(await readPool(paths().cache))
++}
++
++export async function logoutGeminiWebSlot(
++  slot: GeminiWebSlot,
++  signal: AbortSignal
++): Promise<Snapshot> {
++  if (validateGeminiWebSlot(slot) === 1) {
++    throw new Error('Protected Gemini Web slot')
++  }
++  const { node, accounts } = paths()
++  try {
++    await run(node, [accounts, 'logout', String(slot)], {
++      timeout: 60_000,
++      windowsHide: true,
++      signal
++    })
++    const result = await readGeminiWebSnapshot()
++    if (result.pool?.pool.some((row) => row.slot === slot && row.status === 'signed-out')) {
++      return result
++    }
++  } catch {
++    // Never forward execFile errors.
++  }
++  throw new Error('Gemini Web logout failed')
++}
++
++export async function switchGeminiWebSlot(
++  target: GeminiWebTarget,
++  signal: AbortSignal
++): Promise<Snapshot> {
++  const slot = validateGeminiWebTarget(target)
++  const { node, accounts, cache } = paths()
++  try {
++    await run(node, [accounts, 'use', String(slot)], { timeout: 60_000, windowsHide: true, signal })
++    const pool = await readPool(cache)
++    if (pool && (slot === 'auto' || pool.activeSlot === slot)) {
++      return snapshot(pool)
++    }
++  } catch {
++    // execFile errors may contain command paths, account identity or stderr.
++  }
++  throw new Error('Gemini Web slot unavailable')
++}
++
++export class GeminiWebLoginManager extends GeminiWebLoginFlow {
++  constructor(onCompleted?: () => void) {
++    super({ paths, parsePlan, timestamp, validateSlot: validateGeminiWebSlot }, onCompleted)
++  }
++}
+diff --git a/src/main/rate-limits/service/active-readings.ts b/src/main/rate-limits/service/active-readings.ts
+index cb490891a332b957baebcbb748dd9202bade263d..e2d13f508741d44b5773b4b6157cc4732bba87db 100644
+--- a/src/main/rate-limits/service/active-readings.ts
++++ b/src/main/rate-limits/service/active-readings.ts
+@@ -17,6 +17,7 @@ export class ActiveReadings {
+     claude: null,
+     codex: null,
+     gemini: null,
++    geminiWeb: null,
+     opencodeGo: null,
+     kimi: null,
+     minimax: null,
+diff --git a/src/main/rate-limits/service/failure-backoff.ts b/src/main/rate-limits/service/failure-backoff.ts
+index 062ede2dd4df55c3239ea1a2630649869f85ee6d..4940497eaed5b0301c264181338daea8546566eb 100644
+--- a/src/main/rate-limits/service/failure-backoff.ts
++++ b/src/main/rate-limits/service/failure-backoff.ts
+@@ -36,6 +36,7 @@ const zeroPerProvider = (): Record<ActiveRateLimitProvider, number> => ({
+   claude: 0,
+   codex: 0,
+   gemini: 0,
++  'gemini-web': 0,
+   'opencode-go': 0,
+   kimi: 0,
+   minimax: 0,
+diff --git a/src/main/rate-limits/service/provider-usage-gate.ts b/src/main/rate-limits/service/provider-usage-gate.ts
+index 5deb8c632b0e10619ac8a44a56d47b16b3c03ceb..852721a4293196b624be01f73ba734bf7f5506ad 100644
+--- a/src/main/rate-limits/service/provider-usage-gate.ts
++++ b/src/main/rate-limits/service/provider-usage-gate.ts
+@@ -19,6 +19,7 @@ export const GATED_PROVIDER_STATE_SLOTS: readonly (readonly [
+   ['claude', 'claude'],
+   ['codex', 'codex'],
+   ['gemini', 'gemini'],
++  ['gemini-web', 'geminiWeb'],
+   ['opencode-go', 'opencodeGo'],
+   ['kimi', 'kimi'],
+   ['minimax', 'minimax'],
+@@ -189,6 +190,7 @@ export class ProviderUsageGate {
+       claude: this.signal('claude'),
+       codex: this.signal('codex'),
+       gemini: this.signal('gemini'),
++      'gemini-web': this.signal('gemini-web'),
+       'opencode-go': this.signal('opencode-go'),
+       kimi: this.signal('kimi'),
+       minimax: this.signal('minimax'),
+diff --git a/src/main/rate-limits/service/rate-limit-service-parts.ts b/src/main/rate-limits/service/rate-limit-service-parts.ts
+index bc636a9bdad1d0085ca559fca342f0db7f5a66bd..05fb30080e4603fd438f0b35ae452aed631f8aac 100644
+--- a/src/main/rate-limits/service/rate-limit-service-parts.ts
++++ b/src/main/rate-limits/service/rate-limit-service-parts.ts
+@@ -10,6 +10,7 @@ import { CodexUsageAccount } from './codex-usage-account'
+ import { CodexUsageCycle } from './codex-usage-cycle'
+ import { CredentialChangeWatcher } from './credential-change-fingerprint'
+ import { FailureBackoff } from './failure-backoff'
++import { GeminiWebUsage } from './service-gemini-web'
+ import { FetchCycles } from './fetch-cycles'
+ import { InactiveClaudeUsage } from './inactive-claude-usage'
+ import { InactiveCodexUsage } from './inactive-codex-usage'
+@@ -96,6 +97,7 @@ export function createRateLimitServiceParts(host: {
+     networkProxySettings
+   }
+ 
++  const web = new GeminiWebUsage(shared)
+   const siblings = createSiblingProviders({
+     providerUsageGate: gate,
+     lastActiveFailureRetryAtByProvider: backoff.lastRetryAt,
+@@ -153,7 +155,7 @@ export function createRateLimitServiceParts(host: {
+   })
+   const inactiveCodex = new InactiveCodexUsage(shared)
+   const plan = new UsageRefreshPlan({ ...shared, antigravity, queue })
+-  const polling: UsagePolling = new UsagePolling({ ...shared, antigravity, queue, plan })
++  const polling: UsagePolling = new UsagePolling({ ...shared, web, antigravity, queue, plan })
+   const cursorSignIn = new CursorSignInRefresh({
+     fetchCursor: () => queue.fetchForced('cursor'),
+     getState,
+@@ -175,6 +177,7 @@ export function createRateLimitServiceParts(host: {
+ 
+   const parts = {
+     ...shared,
++    web,
+     siblings,
+     antigravity,
+     preparation,
+diff --git a/src/main/rate-limits/service/rate-limit-service.ts b/src/main/rate-limits/service/rate-limit-service.ts
+index e3185273e401c08b6433eae5d22a1676df9edb45..2fed56111f86aaa9425fd07fb1903751793598b0 100644
+--- a/src/main/rate-limits/service/rate-limit-service.ts
++++ b/src/main/rate-limits/service/rate-limit-service.ts
+@@ -39,6 +39,7 @@ export class RateLimitService {
+   }
+ 
+   stop(): void {
++    this.parts.web.stop()
+     this.parts.lifecycle.stop()
+   }
+ 
+@@ -54,6 +55,21 @@ export class RateLimitService {
+     return this.parts.enablement.addViewer()
+   }
+ 
++  startGeminiWebLogin = (...args: Args<Parts['web'], 'startGeminiWebLogin'>) =>
++    this.parts.web.startGeminiWebLogin(...args)
++  getGeminiWebLogin = (...args: Args<Parts['web'], 'getGeminiWebLogin'>) =>
++    this.parts.web.getGeminiWebLogin(...args)
++  submitGeminiWebLoginCallback = (...args: Args<Parts['web'], 'submitGeminiWebLoginCallback'>) =>
++    this.parts.web.submitGeminiWebLoginCallback(...args)
++  cancelGeminiWebLogin = (...args: Args<Parts['web'], 'cancelGeminiWebLogin'>) =>
++    this.parts.web.cancelGeminiWebLogin(...args)
++  logoutGeminiWebSlot = (...args: Args<Parts['web'], 'logoutGeminiWebSlot'>) =>
++    this.parts.web.logoutGeminiWebSlot(...args)
++  refreshGeminiWeb = (...args: Args<Parts['web'], 'refreshGeminiWeb'>) =>
++    this.parts.web.refreshGeminiWeb(...args)
++  switchGeminiWebSlot = (...args: Args<Parts['web'], 'switchGeminiWebSlot'>) =>
++    this.parts.web.switchGeminiWebSlot(...args)
++
+   async getState(): Promise<RateLimitState> {
+     return (await this.getStateForAccountStream()).rateLimits
+   }
+diff --git a/src/main/rate-limits/service/service-gemini-web.ts b/src/main/rate-limits/service/service-gemini-web.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0ae564879d4b1c6279c1fca480830b355f0c7ce
+--- /dev/null
++++ b/src/main/rate-limits/service/service-gemini-web.ts
+@@ -0,0 +1,138 @@
++import type {
++  GeminiWebLoginFlowState,
++  GeminiWebSlot,
++  GeminiWebPoolSummary,
++  GeminiWebTarget,
++  RateLimitState
++} from '../../../shared/agent-usage/rate-limits/rate-limit-types'
++import {
++  fetchGeminiWeb,
++  switchGeminiWebSlot,
++  logoutGeminiWebSlot,
++  GeminiWebLoginManager,
++  readGeminiWebSnapshot,
++  validateGeminiWebSlot
++} from '../providers/gemini-web/gemini-web'
++import type { ActiveReadings } from './active-readings'
++import type { FailureBackoff } from './failure-backoff'
++import type { FetchCycles } from './fetch-cycles'
++import type { ProviderUsageGate } from './provider-usage-gate'
++import { withFetchingStatus } from './service-result-policy'
++
++type Action = { switchTo: GeminiWebTarget } | { logout: GeminiWebSlot } | 'reload'
++
++export class GeminiWebUsage {
++  constructor(private readonly deps: {
++    gate: ProviderUsageGate
++    cycles: FetchCycles
++    readings: ActiveReadings
++    backoff: FailureBackoff
++    getState: () => Promise<RateLimitState>
++  }) {}
++  get pool(): GeminiWebPoolSummary | null {
++    return this.deps.gate.isEnabled('gemini-web') ? this.geminiWebPool : null
++  }
++
++  private geminiWebPool: GeminiWebPoolSummary | null = null
++  private pendingWeb: Promise<void> | null = null
++
++  private readonly loginManager = new GeminiWebLoginManager(() => {
++    if (this.deps.gate.isEnabled('gemini-web')) {
++      void this.fetchGeminiWebUsage(true, 'reload')
++    }
++  })
++
++  stop(): void {
++    this.loginManager.dispose()
++  }
++
++  startGeminiWebLogin(slot: GeminiWebSlot): Promise<GeminiWebLoginFlowState> {
++    if (!this.deps.gate.isEnabled('gemini-web')) {
++      throw new Error('Gemini Web disabled')
++    }
++    return this.loginManager.startLogin(slot)
++  }
++
++  getGeminiWebLogin(flowId?: string): GeminiWebLoginFlowState | null {
++    return this.loginManager.getLogin(flowId)
++  }
++
++  submitGeminiWebLoginCallback(flowId: string, url: string): Promise<GeminiWebLoginFlowState> {
++    return this.loginManager.submitCallback(flowId, url)
++  }
++
++  cancelGeminiWebLogin(flowId?: string): GeminiWebLoginFlowState | null {
++    return this.loginManager.cancelLogin(flowId)
++  }
++
++  async logoutGeminiWebSlot(slot: GeminiWebSlot): Promise<RateLimitState> {
++    if (validateGeminiWebSlot(slot) === 1) {
++      throw new Error('Protected Gemini Web slot')
++    }
++    await this.fetchGeminiWebUsage(true, { logout: slot })
++    return this.deps.getState()
++  }
++
++  // Both scripts can change the active slot. Serialize them without holding up other providers.
++  fetchGeminiWebUsage(force: boolean, action?: Action): Promise<void> {
++    if (!this.deps.gate.isEnabled('gemini-web')) {
++      return action && action !== 'reload'
++        ? Promise.reject(new Error('Gemini Web disabled'))
++        : Promise.resolve()
++    }
++    if (!force && this.pendingWeb) {
++      return this.pendingWeb
++    }
++    const previous = this.pendingWeb
++    const gate = this.deps.gate.signal('gemini-web')
++    const task = this.deps.cycles.run(async (lifecycle) => {
++      const signal = AbortSignal.any([lifecycle, gate])
++      await previous?.catch(() => {})
++      if (signal.aborted) {
++        return
++      }
++      if (force && !action) {
++        this.deps.readings.update({
++          ...this.deps.readings.current,
++          geminiWeb: withFetchingStatus(this.deps.readings.current.geminiWeb, 'gemini-web')
++        })
++      }
++      const result = !action
++        ? await fetchGeminiWeb(signal, force)
++        : action === 'reload'
++          ? await readGeminiWebSnapshot()
++          : 'logout' in action
++            ? await logoutGeminiWebSlot(action.logout, signal)
++            : await switchGeminiWebSlot(action.switchTo, signal)
++      if (signal.aborted || !this.deps.gate.isEnabled('gemini-web')) {
++        return
++      }
++      this.geminiWebPool = result.pool
++      this.deps.backoff.track('gemini-web', result.limits)
++      this.deps.readings.update({ ...this.deps.readings.current, geminiWeb: result.limits })
++    })
++      .then(() => {})
++      .catch(() => {
++        if (action && action !== 'reload') {
++          throw new Error('Gemini Web slot unavailable')
++        }
++      })
++      .finally(() => {
++        if (this.pendingWeb === task) {
++          this.pendingWeb = null
++        }
++      })
++    this.pendingWeb = task
++    return task
++  }
++
++  async refreshGeminiWeb(): Promise<RateLimitState> {
++    await this.fetchGeminiWebUsage(true)
++    return this.deps.getState()
++  }
++
++  async switchGeminiWebSlot(target: GeminiWebTarget): Promise<RateLimitState> {
++    await this.fetchGeminiWebUsage(true, { switchTo: target })
++    return this.deps.getState()
++  }
++}
+diff --git a/src/main/rate-limits/service/service-poll-scheduler.ts b/src/main/rate-limits/service/service-poll-scheduler.ts
+index 98fbbdac5f166c6f635be4f186c94bff83a5c3da..f5fa699cf6071a9839220106a09797836f8f91cb 100644
+--- a/src/main/rate-limits/service/service-poll-scheduler.ts
++++ b/src/main/rate-limits/service/service-poll-scheduler.ts
+@@ -26,6 +26,7 @@ export function collectActiveProviderStates(
+     claude: state.claude,
+     codex: state.codex,
+     gemini: state.gemini,
++    'gemini-web': state.geminiWeb,
+     'opencode-go': state.opencodeGo,
+     kimi: state.kimi,
+     minimax: state.minimax,
+diff --git a/src/main/rate-limits/service/service-types.ts b/src/main/rate-limits/service/service-types.ts
+index f85444777965fbf1a8ff92888610309a4d6d668e..800db7d0ab75b1940e34bffe1c4b5f1b4b88fccd 100644
+--- a/src/main/rate-limits/service/service-types.ts
++++ b/src/main/rate-limits/service/service-types.ts
+@@ -149,6 +149,7 @@ export type InternalRateLimitState = {
+   claude: ProviderRateLimits | null
+   codex: ProviderRateLimits | null
+   gemini: ProviderRateLimits | null
++  geminiWeb: ProviderRateLimits | null
+   opencodeGo: ProviderRateLimits | null
+   kimi: ProviderRateLimits | null
+   minimax: ProviderRateLimits | null
+diff --git a/src/main/rate-limits/service/usage-polling.ts b/src/main/rate-limits/service/usage-polling.ts
+index f5b46018f2b1d684e012ba260d09a284d62b2efc..cfeb3f37c15954e2898df6220734349ecb86320d 100644
+--- a/src/main/rate-limits/service/usage-polling.ts
++++ b/src/main/rate-limits/service/usage-polling.ts
+@@ -1,4 +1,5 @@
+ import type { RateLimitState } from '../../../shared/agent-usage/rate-limits/rate-limit-types'
++import type { GeminiWebUsage } from './service-gemini-web'
+ import type { ActiveReadings } from './active-readings'
+ import type { AntigravityUsage } from './antigravity-usage'
+ import type { ClaudeUsageAccount } from './claude-usage-account'
+@@ -35,6 +36,7 @@ export class UsagePolling {
+ 
+   constructor(
+     private readonly deps: {
++      web: GeminiWebUsage
+       gate: ProviderUsageGate
+       readings: ActiveReadings
+       backoff: FailureBackoff
+@@ -96,6 +98,11 @@ export class UsagePolling {
+   }
+ 
+   async fetchAll(options?: FullFetchOptions & { startedAt?: number }): Promise<void> {
++    const web = this.deps.web.fetchGeminiWebUsage(options?.force === true)
++    await Promise.all([this.fetchSharedProviders(options), options?.force && web])
++  }
++
++  private async fetchSharedProviders(options?: FullFetchOptions & { startedAt?: number }): Promise<void> {
+     const { queue, antigravity, plan, readings, backoff, claude } = this.deps
+     // Antigravity runs on its own lane so slow `agy` CLI probes never serialize other providers.
+     // A busy shared lane makes every focus event plan a full fetch; don't spawn agy for each one.
+diff --git a/src/main/rate-limits/service/usage-state-snapshot.ts b/src/main/rate-limits/service/usage-state-snapshot.ts
+index 42053a7ee5faf9e7de19a5677fdedea431c8d680..f801469a9a0ab0283f2fbbbfcc5f4a8d576f9ea3 100644
+--- a/src/main/rate-limits/service/usage-state-snapshot.ts
++++ b/src/main/rate-limits/service/usage-state-snapshot.ts
+@@ -1,3 +1,4 @@
++import type { GeminiWebUsage } from './service-gemini-web'
+ import type { ActiveReadings } from './active-readings'
+ import type { AntigravityUsage } from './antigravity-usage'
+ import type { ClaudeUsageAccount } from './claude-usage-account'
+@@ -12,6 +13,7 @@ import type { AccountStreamUsage, UsageStatePublisher } from './usage-state-publ
+ 
+ /** Everything clients see, gathered from its owners. */
+ export async function readUsageState(parts: {
++  web: GeminiWebUsage
+   readings: ActiveReadings
+   publisher: UsageStatePublisher
+   claude: ClaudeUsageAccount
+@@ -30,6 +32,7 @@ export async function readUsageState(parts: {
+     usageRevision: publisher.deltas.revision,
+     rateLimits: {
+       ...readings.current,
++      geminiWebPool: parts.web.pool,
+       muse: withoutExpiredMuseWeekly(readings.current.muse),
+       antigravity: billing.published(),
+       ...persisted,
+diff --git a/src/preload/api/agent-usage/agent-usage-api.ts b/src/preload/api/agent-usage/agent-usage-api.ts
+index c91a9cda9ad3a16f7ca6e1de40cc9c154a34e058..2b2c0740b0c509508fe18a4d711e22cf032a4ea7 100644
+--- a/src/preload/api/agent-usage/agent-usage-api.ts
++++ b/src/preload/api/agent-usage/agent-usage-api.ts
+@@ -26,6 +26,9 @@ import type {
+   HeldTargetUsageLogins,
+   RateLimitRuntimeTarget,
+   RateLimitState,
++  GeminiWebLoginFlowState,
++  GeminiWebSlot,
++  GeminiWebTarget,
+   RuntimeTargetUsageProvider,
+   TargetUsageReadProvider,
+   RuntimeTargetUsageRead
+@@ -86,6 +89,13 @@ export type RateLimitsApi = {
+   fetchInactiveAntigravityAccounts: (force?: boolean) => Promise<void>
+   refreshGrok: () => Promise<RateLimitState>
+   refreshKimi: () => Promise<RateLimitState>
++  refreshGeminiWeb: () => Promise<RateLimitState>
++  switchGeminiWebSlot: (target: GeminiWebTarget) => Promise<RateLimitState>
++  startGeminiWebLogin: (slot: GeminiWebSlot) => Promise<GeminiWebLoginFlowState>
++  getGeminiWebLogin: (flowId?: string) => Promise<GeminiWebLoginFlowState | null>
++  submitGeminiWebLoginCallback: (flowId: string, url: string) => Promise<GeminiWebLoginFlowState>
++  cancelGeminiWebLogin: (flowId?: string) => Promise<GeminiWebLoginFlowState | null>
++  logoutGeminiWebSlot: (slot: GeminiWebSlot) => Promise<RateLimitState>
+   refreshCursor: () => Promise<RateLimitState>
+   refreshCopilot: () => Promise<RateLimitState>
+   refreshOpenCodeGo: () => Promise<RateLimitState>
+diff --git a/src/preload/api/agent-usage/rate-limits-bridge.ts b/src/preload/api/agent-usage/rate-limits-bridge.ts
+index 43f398a6e8881defdd385dc4307f9088a26f8818..ed10bc7ff1f7392bbf4102e1b73f7490aab65a54 100644
+--- a/src/preload/api/agent-usage/rate-limits-bridge.ts
++++ b/src/preload/api/agent-usage/rate-limits-bridge.ts
+@@ -7,6 +7,9 @@ import type {
+   HeldTargetUsageLogins,
+   RateLimitRuntimeTarget,
+   RateLimitState,
++  GeminiWebLoginFlowState,
++  GeminiWebSlot,
++  GeminiWebTarget,
+   RuntimeTargetUsageProvider,
+   TargetUsageReadProvider,
+   RuntimeTargetUsageRead
+@@ -35,6 +38,20 @@ export const rateLimitsApi = {
+     ipcRenderer.invoke('rateLimits:fetchInactiveAntigravityAccounts', force),
+   refreshGrok: (): Promise<RateLimitState> => ipcRenderer.invoke('rateLimits:refreshGrok'),
+   refreshKimi: (): Promise<RateLimitState> => ipcRenderer.invoke('rateLimits:refreshKimi'),
++  refreshGeminiWeb: (): Promise<RateLimitState> =>
++    ipcRenderer.invoke('rateLimits:refreshGeminiWeb'),
++  switchGeminiWebSlot: (target: GeminiWebTarget): Promise<RateLimitState> =>
++    ipcRenderer.invoke('rateLimits:switchGeminiWebSlot', target),
++  startGeminiWebLogin: (slot: GeminiWebSlot): Promise<GeminiWebLoginFlowState> =>
++    ipcRenderer.invoke('rateLimits:startGeminiWebLogin', slot),
++  getGeminiWebLogin: (flowId?: string): Promise<GeminiWebLoginFlowState | null> =>
++    ipcRenderer.invoke('rateLimits:getGeminiWebLogin', flowId),
++  submitGeminiWebLoginCallback: (flowId: string, url: string): Promise<GeminiWebLoginFlowState> =>
++    ipcRenderer.invoke('rateLimits:submitGeminiWebLoginCallback', flowId, url),
++  cancelGeminiWebLogin: (flowId?: string): Promise<GeminiWebLoginFlowState | null> =>
++    ipcRenderer.invoke('rateLimits:cancelGeminiWebLogin', flowId),
++  logoutGeminiWebSlot: (slot: GeminiWebSlot): Promise<RateLimitState> =>
++    ipcRenderer.invoke('rateLimits:logoutGeminiWebSlot', slot),
+   refreshCursor: (): Promise<RateLimitState> => ipcRenderer.invoke('rateLimits:refreshCursor'),
+   refreshCopilot: (): Promise<RateLimitState> => ipcRenderer.invoke('rateLimits:refreshCopilot'),
+   refreshOpenCodeGo: (): Promise<RateLimitState> =>
+diff --git a/src/renderer/src/components/settings/accounts/accounts-pane-usage-sections.tsx b/src/renderer/src/components/settings/accounts/accounts-pane-usage-sections.tsx
+index edc425b877449221a9148452f5b15ad47a8ade0f..271d66bc541dd8fd570869925d9d7b489386c439 100644
+--- a/src/renderer/src/components/settings/accounts/accounts-pane-usage-sections.tsx
++++ b/src/renderer/src/components/settings/accounts/accounts-pane-usage-sections.tsx
+@@ -8,12 +8,14 @@ import { getAccountsCopilotSearchEntries } from './accounts-copilot-search'
+ import { getAccountsDeepSeekBalanceRowSearchEntry } from './accounts-deepseek-search'
+ import {
+   getAccountsCursorSearchEntries,
++  getAccountsGeminiWebSearchEntries,
+   getAccountsDeepSeekSearchEntries,
+   getAccountsMiniMaxSearchEntries,
+   getAccountsZcodePlanSearchEntries
+ } from './accounts-search'
+ import { CopilotAccountsSection } from './providers/CopilotAccountsSection'
+ import { CursorAccountsSection } from './providers/CursorAccountsSection'
++import { GeminiWebAccountsSection } from './providers/GeminiWebAccountsSection'
+ import { MistralVibeAccountsSection } from './providers/MistralVibeAccountsSection'
+ import { getAccountsMistralVibeSearchEntries } from './providers/mistral-vibe-accounts-search'
+ import { RemoteCliUsageAccountsSection } from './providers/RemoteCliUsageAccountsSection'
+@@ -65,6 +67,11 @@ export function renderAccountsUsageSections(options: {
+   } = options
+ 
+   return [
++    !isRemoteAccountScope &&
++    !isWebClientLocation() &&
++    matchesSettingsSearch(searchQuery, getAccountsGeminiWebSearchEntries()) ? (
++      <GeminiWebAccountsSection key="gemini-web" />
++    ) : null,
+     matchesSettingsSearch(searchQuery, getAccountsMiniMaxSearchEntries()) ? (
+       <SettingsSearchScope
+         key={`minimax:${accountOwnerKey}`}
+diff --git a/src/renderer/src/components/settings/accounts/accounts-search.ts b/src/renderer/src/components/settings/accounts/accounts-search.ts
+index 7a51fe0dfbbc9430510d92cb34234cd538087df9..d36368a79a85891cf4d9e4ae1e034eb9cd9a229f 100644
+--- a/src/renderer/src/components/settings/accounts/accounts-search.ts
++++ b/src/renderer/src/components/settings/accounts/accounts-search.ts
+@@ -40,6 +40,15 @@ export const ACCOUNTS_SECTION_IDS = {
+   deepseek: ACCOUNTS_DEEPSEEK_SECTION_ID
+ } as const
+ 
++export const getAccountsGeminiWebSearchEntries = createLocalizedCatalog(() => [
++  {
++    targetSectionId: 'accounts-gemini-web',
++    title: 'Gemini Web',
++    description: 'Pi 网页账号池、槽位切换和用量历史',
++    keywords: ['Gemini Web', 'Pi', '用量', '账号池', 'usage']
++  }
++])
++
+ export const getAccountsLocationSearchEntries = createLocalizedCatalog(() => [
+   {
+     title: translate('auto.components.settings.accounts.search.5e2101f61f', 'Account location'),
+@@ -230,6 +239,7 @@ function buildAccountsPaneSearchEntries(includeZcodeCliSetup: boolean): Settings
+     ...getAccountsGrokSearchEntries(),
+     ...getAccountsAntigravitySearchEntries(),
+     ...getAccountsGeminiSearchEntries(),
++    ...getAccountsGeminiWebSearchEntries(),
+     ...getAccountsCursorSearchEntries(),
+     ...getAccountsCopilotSearchEntries(),
+     ...getAccountsMistralVibeSearchEntries(),
+diff --git a/src/renderer/src/components/settings/accounts/providers/GeminiWebAccountsSection.tsx b/src/renderer/src/components/settings/accounts/providers/GeminiWebAccountsSection.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c2d16bde8ed21801c6470f36d8b691104b3adc4
+--- /dev/null
++++ b/src/renderer/src/components/settings/accounts/providers/GeminiWebAccountsSection.tsx
+@@ -0,0 +1,41 @@
++import { useState } from 'react'
++import { Button } from '@/components/ui/button'
++import { GeminiWebAccountDialog } from '@/components/status-bar/accounts/GeminiWebAccountDialog'
++import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
++import { useAppStoreKey } from '@/store/use-app-store-keys'
++import { GeminiWebIcon } from '@/components/status-bar/accounts/provider-icons'
++import { GeminiWebSlots } from '@/components/status-bar/accounts/GeminiWebSwitcherMenu'
++import { AccountProvider } from '../account-provider'
++
++export function GeminiWebAccountsSection(): React.JSX.Element | null {
++  const [open, setOpen] = useState(false)
++  const limits = useAppStoreKey('rateLimits', (state) => state.geminiWeb)
++  const pool = useAppStoreKey('rateLimits', (state) => state.geminiWebPool)
++  if (isWebClientLocation()) {
++    return null
++  }
++  return (
++    <AccountProvider
++      id="accounts-gemini-web"
++      name="Gemini Web"
++      current={pool ? `当前使用 #${pool.activeSlot}` : null}
++      configured={!!pool}
++      limits={pool ? limits : null}
++      title={
++        <span className="flex items-center gap-2">
++          <GeminiWebIcon size={16} />
++          Gemini Web
++        </span>
++      }
++      description="点击已登录账号即可切换本机 Pi 使用的账号。家庭组最多支持 6 个账号。"
++      action={
++        <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>
++          添加 / 管理家庭组账号
++        </Button>
++      }
++    >
++      <GeminiWebSlots onManage={() => setOpen(true)} />
++      <GeminiWebAccountDialog open={open} onOpenChange={setOpen} />
++    </AccountProvider>
++  )
++}
+diff --git a/src/renderer/src/components/settings/appearance/AppearanceStatusBarToggles.tsx b/src/renderer/src/components/settings/appearance/AppearanceStatusBarToggles.tsx
+index 4638ef6be437064f7bd35b96a65581e35b83373f..6e77533260d9e643dc1447ef49778e7030e5a52c 100644
+--- a/src/renderer/src/components/settings/appearance/AppearanceStatusBarToggles.tsx
++++ b/src/renderer/src/components/settings/appearance/AppearanceStatusBarToggles.tsx
+@@ -20,6 +20,7 @@ export const USAGE_STATUS_BAR_PROVIDER_AGENTS: Record<UsageStatusBarProvider, re
+     claude: ['claude'],
+     codex: ['codex'],
+     gemini: ['gemini'],
++    'gemini-web': ['pi'],
+     antigravity: ['antigravity'],
+     'opencode-go': ['opencode', 'opencode2'],
+     kimi: ['kimi'],
+diff --git a/src/renderer/src/components/settings/appearance/appearance-status-bar-token-usage-search.ts b/src/renderer/src/components/settings/appearance/appearance-status-bar-token-usage-search.ts
+index 5441c562b9e640f6e3fd48f89c4066fedb0b38ff..b037f0913e761a79566a8f9ad3fb2d054e728895 100644
+--- a/src/renderer/src/components/settings/appearance/appearance-status-bar-token-usage-search.ts
++++ b/src/renderer/src/components/settings/appearance/appearance-status-bar-token-usage-search.ts
+@@ -64,6 +64,13 @@ export function getTokenUsageStatusBarToggles(): StatusBarToggleEntry[] {
+         'Tokens and cost for the active workspace.'
+       )
+     },
++    {
++      id: 'gemini-web',
++      title: 'Gemini Web',
++      description: '显示 Gemini Web 活跃账号的 5 小时及每周用量。',
++      keywords: ['Gemini Web', 'Pi', '用量', '状态栏', 'usage'],
++      toggleDescription: '显示当前槽位的 5 小时及每周用量。'
++    },
+     {
+       id: 'opencode-go',
+       title: translate(
+diff --git a/src/renderer/src/components/status-bar/accounts/GeminiWebAccountDialog.tsx b/src/renderer/src/components/status-bar/accounts/GeminiWebAccountDialog.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..40647d8682ad692ef99f8563c52f2fcbc439a735
+--- /dev/null
++++ b/src/renderer/src/components/status-bar/accounts/GeminiWebAccountDialog.tsx
+@@ -0,0 +1,416 @@
++import React, { useEffect, useRef, useState } from 'react'
++import { ExternalLink, Loader2, RefreshCw, UserPlus } from 'lucide-react'
++import { CopyTextButton } from '@/components/clipboard/CopyTextButton'
++import { openAppHttpLink } from '@/lib/browser/navigation/app-http-link-open'
++import { Button } from '@/components/ui/button'
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogHeader,
++  DialogTitle
++} from '@/components/ui/dialog'
++import { Input } from '@/components/ui/input'
++import { SlotDetails, canSwitch, useGeminiWebActions } from './GeminiWebAccountRows'
++import { useAppStoreKey } from '@/store/use-app-store-keys'
++import { cn } from '@/lib/class-names'
++import {
++  GEMINI_WEB_SLOTS,
++  type GeminiWebLoginFlowState,
++  type GeminiWebSlot
++} from '../../../../../shared/agent-usage/rate-limits/rate-limit-types'
++import { UsageDisplayToggle } from '../usage/usage-meter'
++
++type Attempt = { flowId?: string }
++
++function release(attempt: Attempt | null) {
++  if (attempt) {
++    void window.api.rateLimits.cancelGeminiWebLogin(attempt.flowId).catch(() => {})
++  }
++}
++
++function useLogin() {
++  const [flow, setFlow] = useState<GeminiWebLoginFlowState | null>(null)
++  const [starting, setStarting] = useState<GeminiWebSlot | null>(null)
++  const [error, setError] = useState('')
++  const [submitting, setSubmitting] = useState(false)
++  const attempt = useRef<Attempt | null>(null)
++
++  function accept(owner: Attempt, snapshot: GeminiWebLoginFlowState | null) {
++    if (owner !== attempt.current) {
++      return
++    }
++    setStarting(null)
++    setFlow(snapshot)
++    if (!snapshot) {
++      setError('登录已结束，请重新添加账号。')
++    }
++    if (snapshot?.state !== 'pending' && snapshot?.state !== 'finalizing') {
++      attempt.current = null
++      setSubmitting(false)
++    }
++  }
++
++  function cancel() {
++    release(attempt.current)
++    attempt.current = null
++    setStarting(null)
++    setFlow(null)
++    setSubmitting(false)
++    setError('')
++  }
++
++  useEffect(
++    () => () => {
++      release(attempt.current)
++      attempt.current = null
++    },
++    []
++  )
++
++  async function start(slot: GeminiWebSlot) {
++    if (attempt.current) {
++      return
++    }
++    const owner: Attempt = {}
++    attempt.current = owner
++    setStarting(slot)
++    setFlow(null)
++    setError('')
++    try {
++      const result = await window.api.rateLimits.startGeminiWebLogin(slot)
++      if (attempt.current !== owner) {
++        return
++      }
++      owner.flowId = result.flowId
++      accept(owner, result)
++      if (result.authorizationUrl) {
++        openAppHttpLink(result.authorizationUrl, { destination: 'system' })
++      }
++    } catch {
++      if (attempt.current !== owner) {
++        return
++      }
++      cancel()
++      setError('无法启动登录，请检查本地 Pi 配置和状态栏开关。')
++    }
++  }
++
++  const active = !!starting || flow?.state === 'pending' || flow?.state === 'finalizing'
++  useEffect(() => {
++    const owner = attempt.current
++    if (!active || !owner?.flowId || submitting) {
++      return
++    }
++    let stopped = false
++    let timer: ReturnType<typeof setTimeout>
++    async function poll(id: string) {
++      try {
++        const next = await window.api.rateLimits.getGeminiWebLogin(id)
++        if (stopped || !owner) {
++          return
++        }
++        accept(owner, next)
++        if (next?.state === 'pending' || next?.state === 'finalizing') {
++          timer = setTimeout(() => void poll(id), 800)
++        }
++      } catch {
++        if (!stopped && owner === attempt.current) {
++          cancel()
++          setError('无法获取登录状态，请重新添加账号。')
++        }
++      }
++    }
++    const id = owner.flowId
++    timer = setTimeout(() => void poll(id), 800)
++    return () => {
++      stopped = true
++      clearTimeout(timer)
++    }
++  }, [active, flow?.flowId, submitting])
++
++  async function submit(url: string) {
++    const owner = attempt.current
++    if (!owner?.flowId || submitting) {
++      return
++    }
++    setError('')
++    setSubmitting(true)
++    try {
++      accept(owner, await window.api.rateLimits.submitGeminiWebLoginCallback(owner.flowId, url))
++    } catch {
++      if (attempt.current === owner) {
++        setError('无法提交，请检查回调链接后重试。')
++      }
++    } finally {
++      if (attempt.current === owner) {
++        setSubmitting(false)
++      }
++    }
++  }
++
++  return { flow, starting, active, error, submitting, start, cancel, submit }
++}
++function LoginPanel({ login }: { login: ReturnType<typeof useLogin> }) {
++  const [url, setUrl] = useState('')
++  const { flow, starting, active, error, submitting, cancel, submit } = login
++  const link = flow?.authorizationUrl
++  if (!active && !flow && !error) {
++    return null
++  }
++  return (
++    <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-xs">
++      {active && (
++        <div className="flex items-center gap-2">
++          <Loader2 className="size-3.5 motion-safe:animate-spin" />
++          <span role="status">
++            #{starting ?? flow?.slot} ·{' '}
++            {starting
++              ? '正在准备登录…'
++              : flow?.state === 'finalizing'
++                ? '正在确认账号…'
++                : '请在浏览器中完成登录'}
++          </span>
++          <Button type="button" variant="ghost" size="xs" className="ml-auto" onClick={cancel}>
++            取消
++          </Button>
++        </div>
++      )}
++      {link && (
++        <>
++          <div className="flex flex-wrap items-center gap-2">
++            <Button
++              variant="outline"
++              type="button"
++              size="sm"
++              onClick={() => openAppHttpLink(link, { destination: 'system' })}
++            >
++              <ExternalLink className="size-3.5" />
++              打开浏览器
++            </Button>
++            <CopyTextButton variant="outline" size="sm" text={link} showLabel label="复制链接" />
++          </div>
++          <form
++            className="flex items-center gap-2"
++            onSubmit={(event) => {
++              event.preventDefault()
++              if (!url.trim()) {
++                return
++              }
++              void submit(url.trim())
++              setUrl('')
++            }}
++          >
++            <Input
++              autoComplete="off"
++              spellCheck={false}
++              aria-label="粘贴 localhost 回调链接"
++              placeholder="未自动返回？粘贴 localhost 回调链接"
++              value={url}
++              maxLength={8192}
++              onChange={(event) => setUrl(event.target.value)}
++            />
++            <Button
++              size="sm"
++              variant="secondary"
++              type="submit"
++              disabled={!url.trim() || submitting}
++            >
++              {submitting ? '提交中…' : '提交'}
++            </Button>
++          </form>
++        </>
++      )}
++      {flow?.state === 'completed' && (
++        <p role="status">
++          #{flow.slot} 已登录{flow.plan && ` · ${flow.plan}`}
++        </p>
++      )}
++      {flow?.duplicateSlot && (
++        <p role="alert" className="font-medium text-destructive">
++          此账号与 #{flow.duplicateSlot} 重复，不会增加可用额度。
++        </p>
++      )}
++      {(error || flow?.errorMessage) && (
++        <p role="alert" className="text-destructive">
++          {error || flow?.errorMessage}
++        </p>
++      )}
++      {flow?.state === 'cancelled' && <p role="status">登录已取消。</p>}
++    </div>
++  )
++}
++
++function FamilyAccounts() {
++  const pool = useAppStoreKey('rateLimits', (state) => state.geminiWebPool)
++  const { pending, run, error, setError } = useGeminiWebActions()
++  const [confirm, setConfirm] = useState<GeminiWebSlot | null>(null)
++  const [accepted, setAccepted] = useState(false)
++  const login = useLogin()
++  const busy = !!pending || login.active
++  const empty = pool?.pool.find((row) => row.status === 'signed-out')
++  function add(slot: GeminiWebSlot) {
++    if (!accepted || busy) return
++    setAccepted(false)
++    setConfirm(null)
++    setError('')
++    void login.start(slot)
++  }
++
++  return (
++    <>
++      <DialogHeader>
++        <DialogTitle>管理家庭组账号</DialogTitle>
++        <DialogDescription>
++          最多可登录 6 个 Gemini Web 账号。手动切换会清除目标账号的本地冷却。
++        </DialogDescription>
++      </DialogHeader>
++      <label className="flex items-center gap-2 text-xs">
++        <input type="checkbox" checked={accepted} disabled={busy}
++          onChange={(event) => setAccepted(event.currentTarget.checked)} />
++        我已阅读并同意 Gemini 服务条款，授权本次添加账号时向 Google 提交接受确认。
++      </label>
++      <div className="flex flex-wrap items-center gap-2">
++        {empty && (
++          <Button size="sm" type="button" disabled={busy || !accepted} onClick={() => add(empty.slot)}>
++            <UserPlus className="size-3.5" />
++            添加下一个账号 (#{empty.slot})
++          </Button>
++        )}
++        <Button
++          size="sm"
++          variant="outline"
++          type="button"
++          disabled={busy}
++          onClick={() => void run('refresh')}
++        >
++          <RefreshCw
++            className={cn('size-3.5', pending === 'refresh' && 'motion-safe:animate-spin')}
++          />
++          刷新额度
++        </Button>
++        <div className="ml-auto">
++          <UsageDisplayToggle />
++        </div>
++      </div>
++      <LoginPanel key={login.flow?.flowId} login={login} />
++      {error && (
++        <p role="alert" className="text-xs text-destructive">
++          {error}
++        </p>
++      )}
++      {!pool && (
++        <p className="text-xs text-muted-foreground">
++          尚未读取到本地 Pi 账号池，刷新额度后再添加账号。
++        </p>
++      )}
++      <div className="divide-y">
++        {GEMINI_WEB_SLOTS.map((slot) => {
++          const row = pool?.pool.find((r) => r.slot === slot)
++          const current = pool?.activeSlot === slot
++          if (!row || row.status === 'signed-out') {
++            return (
++              <div key={slot} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
++                <span>
++                  #{slot} · {row ? '空位' : '状态未知'}
++                </span>
++                <Button
++                  type="button"
++                  variant="outline"
++                  size="xs"
++                  disabled={!row || busy || !accepted}
++                  onClick={() => add(slot)}
++                >
++                  添加账号
++                </Button>
++              </div>
++            )
++          }
++          return (
++            <div
++              key={slot}
++              data-current={current}
++              className={cn(
++                'flex flex-wrap items-center gap-3 rounded-md px-3 py-2',
++                current && 'bg-accent'
++              )}
++            >
++              <div className="min-w-0 flex-1 basis-64">
++                <SlotDetails row={row} active={current} switching={pending === slot} />
++              </div>
++              <div className="flex flex-wrap items-center gap-1 sm:w-28 sm:flex-col sm:items-end">
++                {!current && canSwitch(row) && (
++                  <Button
++                    size="xs"
++                    type="button"
++                    variant="outline"
++                    disabled={busy}
++                    onClick={() => {
++                      setConfirm(null)
++                      void run(slot)
++                    }}
++                  >
++                    切换使用
++                  </Button>
++                )}
++                {slot === 1 ? (
++                  <span className="text-xs text-muted-foreground">主槽位受保护</span>
++                ) : confirm === slot ? (
++                  <div className="flex items-center">
++                    <Button
++                      size="xs"
++                      type="button"
++                      variant="ghost"
++                      onClick={() => setConfirm(null)}
++                    >
++                      取消
++                    </Button>
++                    <Button
++                      size="xs"
++                      type="button"
++                      variant="destructive"
++                      disabled={busy}
++                      onClick={() => {
++                        setConfirm(null)
++                        login.cancel()
++                        void run({ logout: slot })
++                      }}
++                    >
++                      确认退出
++                    </Button>
++                  </div>
++                ) : (
++                  <Button
++                    size="xs"
++                    type="button"
++                    variant="ghost"
++                    disabled={busy}
++                    onClick={() => setConfirm(slot)}
++                  >
++                    {typeof pending === 'object' && pending?.logout === slot ? '退出中…' : '退出'}
++                  </Button>
++                )}
++              </div>
++            </div>
++          )
++        })}
++      </div>
++    </>
++  )
++}
++
++export function GeminiWebAccountDialog({
++  open,
++  onOpenChange
++}: {
++  open: boolean
++  onOpenChange: (open: boolean) => void
++}): React.JSX.Element {
++  return (
++    <Dialog open={open} onOpenChange={onOpenChange}>
++      <DialogContent scrollable overlayClassName="z-[80]" className="z-[80] sm:max-w-xl">
++        {open && <FamilyAccounts />}
++      </DialogContent>
++    </Dialog>
++  )
++}
+diff --git a/src/renderer/src/components/status-bar/accounts/GeminiWebAccountRows.tsx b/src/renderer/src/components/status-bar/accounts/GeminiWebAccountRows.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..b01db0f9fca07e447ce9c3e7431918e5e6a88173
+--- /dev/null
++++ b/src/renderer/src/components/status-bar/accounts/GeminiWebAccountRows.tsx
+@@ -0,0 +1,142 @@
++import React, { useState } from 'react'
++import { Check } from 'lucide-react'
++import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
++import { useAppStoreKey } from '@/store/use-app-store-keys'
++import type {
++  GeminiWebPoolSummary,
++  GeminiWebSlot,
++  GeminiWebTarget
++} from '../../../../../shared/agent-usage/rate-limits/rate-limit-types'
++import { normalizeUsagePercentageDisplay } from '../../../../../shared/agent-usage/display/usage-percentage-display'
++import { UsageBar, UsageValue } from '../usage/usage-meter'
++import { formatResetsInCaption } from '../usage/usage-reset-caption'
++import { useResetCountdownClock } from '../usage/useResetCountdownClock'
++
++type Row = GeminiWebPoolSummary['pool'][number]
++const labels: Record<Row['status'], string> = {
++  ready: '可用',
++  'signed-out': '未登录',
++  terms: '待确认条款',
++  unavailable: '暂不可用',
++  cooldown: '冷却中',
++  exhausted: '额度用尽',
++  unsupported: '不支持'
++}
++
++export function canSwitch(row: Row): boolean {
++  return row.status === 'ready' || row.status === 'cooldown' || row.status === 'exhausted'
++}
++
++export function SlotDetails({
++  row,
++  active,
++  switching
++}: {
++  row: Row
++  active: boolean
++  switching: boolean
++}): React.JSX.Element {
++  const display = normalizeUsagePercentageDisplay(useAppStoreKey('usagePercentageDisplay'))
++  const locale = useIntlLocale()
++  const t = useTranslate()
++  const now = useResetCountdownClock([row.current?.resetsAt, row.weekly?.resetsAt])
++  const clock = (at: number) =>
++    new Date(at).toLocaleString(locale, {
++      month: 'numeric',
++      day: 'numeric',
++      hour: '2-digit',
++      minute: '2-digit'
++    })
++  return (
++    <span className="grid min-w-0 flex-1 gap-1.5 text-xs whitespace-normal tabular-nums">
++      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
++        <span className="font-semibold">
++          #{row.slot}
++          {row.plan && ` · ${row.plan}`}
++        </span>
++        {active && (
++          <span className="inline-flex items-center gap-1 font-medium text-primary">
++            <Check className="size-3" />
++            当前
++          </span>
++        )}
++        <span className="text-muted-foreground">
++          {switching ? '正在切换…' : labels[row.status]}
++          {row.stale && ' · 缓存'}
++          {row.cooldownUntil && ` · ${clock(row.cooldownUntil)}`}
++        </span>
++        {row.updatedAt && (
++          <span className="ml-auto text-muted-foreground">{clock(row.updatedAt)} 更新</span>
++        )}
++      </span>
++      {[row.current, row.weekly].map((window, i) => (
++        <span
++          key={i}
++          className="grid grid-cols-[2rem_1fr_2.75rem_minmax(5rem,auto)] items-center gap-2"
++        >
++          <span>{i ? '每周' : '5h'}</span>
++          {window ? (
++            <>
++              <UsageBar
++                usedPercent={window.usedPercent}
++                display={display}
++                tone="health"
++                className="h-1.5"
++              />
++              <UsageValue
++                usedPercent={window.usedPercent}
++                display={display}
++                className="text-right"
++              />
++              <span
++                className="text-right text-muted-foreground"
++                title={window.resetsAt ? clock(window.resetsAt) : undefined}
++              >
++                {formatResetsInCaption(window.resetsAt, now, locale, t) ?? '重置时间未知'}
++              </span>
++            </>
++          ) : (
++            <span className="col-span-3 text-muted-foreground">—</span>
++          )}
++        </span>
++      ))}
++    </span>
++  )
++}
++
++type Action = GeminiWebTarget | 'refresh' | { logout: GeminiWebSlot }
++
++export function useGeminiWebActions() {
++  const [pending, setPending] = useState<Action | null>(null)
++  const [error, setError] = useState('')
++  async function run(action: Action) {
++    if (pending) {
++      return
++    }
++    setPending(action)
++    setError('')
++    try {
++      const api = window.api.rateLimits
++      const result =
++        action === 'refresh'
++          ? await api.refreshGeminiWeb()
++          : typeof action === 'object'
++            ? await api.logoutGeminiWebSlot(action.logout)
++            : await api.switchGeminiWebSlot(action)
++      if (!result.geminiWebPool) {
++        setError('无法读取账号池，请检查本地 Pi 配置和状态栏开关。')
++      }
++    } catch {
++      setError(
++        typeof action === 'object'
++          ? '退出失败，请刷新后重试。'
++          : action === 'refresh'
++            ? '刷新失败，请检查本地 Pi 配置。'
++            : '切换失败，请刷新额度后重试。'
++      )
++    } finally {
++      setPending(null)
++    }
++  }
++  return { pending, error, run, setError }
++}
+diff --git a/src/renderer/src/components/status-bar/accounts/GeminiWebHistory.tsx b/src/renderer/src/components/status-bar/accounts/GeminiWebHistory.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb7fb8fa915545f2c7e112f553a6b66c0ed187a9
+--- /dev/null
++++ b/src/renderer/src/components/status-bar/accounts/GeminiWebHistory.tsx
+@@ -0,0 +1,92 @@
++import React, { useEffect, useState } from 'react'
++import { useAppStoreKey } from '@/store/use-app-store-keys'
++import { useIntlLocale } from '@/i18n/use-translate'
++import {
++  buildUsageReadingSeriesKey,
++  LOCAL_USAGE_READINGS_HOST_ID,
++  type UsageReadingsSnapshot
++} from '../../../../../shared/agent-usage/rate-limits/usage-readings-types'
++import {
++  getDisplayedUsagePercentage,
++  normalizeUsagePercentageDisplay
++} from '../../../../../shared/agent-usage/display/usage-percentage-display'
++
++export function GeminiWebHistory({
++  slot,
++  updatedAt
++}: {
++  slot: number
++  updatedAt: number
++}): React.JSX.Element | null {
++  const [data, setData] = useState<UsageReadingsSnapshot | null>(null)
++  const display = normalizeUsagePercentageDisplay(useAppStoreKey('usagePercentageDisplay'))
++  const locale = useIntlLocale()
++  useEffect(() => {
++    let active = true
++    void window.api.rateLimits
++      .getReadings?.(LOCAL_USAGE_READINGS_HOST_ID)
++      .then((snapshot) => {
++        if (active) {
++          setData(snapshot)
++        }
++      })
++      .catch(() => {})
++    return () => {
++      active = false
++    }
++  }, [slot, updatedAt])
++  if (!data) {
++    return null
++  }
++  const rows = (['session', 'weekly'] as const).flatMap((kind) => {
++    const key = buildUsageReadingSeriesKey(
++      LOCAL_USAGE_READINGS_HOST_ID,
++      'gemini-web',
++      `slot-${slot}`,
++      kind
++    )
++    const points = data.series[key]?.points
++    if (!points?.length) {
++      return []
++    }
++    const first = points[0][0]
++    const span = Math.max(1, (points.at(-1)?.[0] ?? first) - first)
++    const label = kind === 'session' ? '5h' : '每周'
++    const xy = points.map(([time, used]) => [
++      2 + ((time - first) / span) * 236,
++      26 - getDisplayedUsagePercentage(used, display) * 0.24
++    ])
++    const last = xy.at(-1) ?? xy[0]
++    return [
++      <div key={kind} className="flex items-center gap-3">
++        <span className="w-8">{label}</span>
++        <svg
++          role="img"
++          aria-label={`${label} · ${points.length} 次采样`}
++          className="h-7 flex-1 text-primary"
++          viewBox="0 0 240 28"
++          preserveAspectRatio="none"
++        >
++          <path d="M2 26H238" stroke="currentColor" opacity=".15" />
++          <polyline
++            points={xy.map((point) => point.join(',')).join(' ')}
++            stroke="currentColor"
++            strokeWidth="1.5"
++            fill="none"
++          />
++          <circle cx={last[0]} cy={last[1]} r="2" fill="currentColor" />
++        </svg>
++        <span className="tabular-nums">
++          {new Date(first * 1000).toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })}{' '}
++          起
++        </span>
++      </div>
++    ]
++  })
++  return rows.length ? (
++    <div className="border-t px-3 py-2 text-xs text-muted-foreground">
++      #{slot} · 近 14 天{display === 'used' ? '已用' : '剩余'}比例
++      {rows}
++    </div>
++  ) : null
++}
+diff --git a/src/renderer/src/components/status-bar/accounts/GeminiWebSwitcherMenu.tsx b/src/renderer/src/components/status-bar/accounts/GeminiWebSwitcherMenu.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..626f127d7cf9c8419cae340ce4b1028286b9e6b2
+--- /dev/null
++++ b/src/renderer/src/components/status-bar/accounts/GeminiWebSwitcherMenu.tsx
+@@ -0,0 +1,174 @@
++import React, { useState } from 'react'
++import { RefreshCw, Shuffle, UserPlus, UsersRound } from 'lucide-react'
++import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
++import { Button } from '@/components/ui/button'
++import { useAppStoreKey } from '@/store/use-app-store-keys'
++import { cn } from '@/lib/class-names'
++import type {
++  GeminiWebTarget,
++  ProviderRateLimits
++} from '../../../../../shared/agent-usage/rate-limits/rate-limit-types'
++import { ProviderDetailsMenu } from '../usage/ProviderDetailsMenu'
++import { UsageDisplayToggle } from '../usage/usage-meter'
++import { GeminiWebHistory } from './GeminiWebHistory'
++import { GeminiWebAccountDialog } from './GeminiWebAccountDialog'
++import { SlotDetails, canSwitch, useGeminiWebActions } from './GeminiWebAccountRows'
++
++export function GeminiWebSlots({
++  menu = false,
++  onManage
++}: {
++  menu?: boolean
++  onManage: () => void
++}): React.JSX.Element {
++  const pool = useAppStoreKey('rateLimits', (state) => state.geminiWebPool)
++  const fetching = useAppStoreKey('rateLimits', (state) => state.geminiWeb?.status === 'fetching')
++  const { pending, run, error } = useGeminiWebActions()
++  const accounts = pool?.pool.filter((row) => row.status !== 'signed-out') ?? []
++  const full = accounts.length === 6
++
++  const item = (
++    target: GeminiWebTarget | 'refresh' | 'manage',
++    content: React.ReactNode,
++    disabled = false,
++    active = false
++  ) => {
++    const className = cn(
++      'flex w-full items-center justify-start gap-2 rounded-md px-3 py-2 text-left text-xs',
++      active && 'bg-accent text-accent-foreground'
++    )
++    if (disabled || pending) {
++      return (
++        <div key={target} data-current={active} className={className}>
++          {content}
++        </div>
++      )
++    }
++    const select = () => (target === 'manage' ? onManage() : void run(target))
++    return menu ? (
++      <DropdownMenuItem
++        key={target}
++        className={cn(className, 'cursor-pointer hover:bg-accent/60')}
++        onSelect={(event) => {
++          event.preventDefault()
++          select()
++        }}
++      >
++        {content}
++      </DropdownMenuItem>
++    ) : (
++      <Button
++        key={target}
++        type="button"
++        variant="ghost"
++        className={cn(className, 'h-auto cursor-pointer hover:bg-accent/60')}
++        onClick={select}
++      >
++        {content}
++      </Button>
++    )
++  }
++  return (
++    <div className="space-y-1 p-1">
++      <div className="flex flex-wrap items-center gap-2 px-1">
++        <span className="pl-2 text-xs font-medium">Pi 账号池</span>
++        <span className="rounded-full bg-muted px-2 py-0.5 text-2xs tabular-nums">
++          已登录 {accounts.length}/6
++        </span>
++        <div className="ml-auto">
++          {item(
++            'refresh',
++            <>
++              <RefreshCw
++                className={cn(
++                  'size-3.5',
++                  (pending === 'refresh' || fetching) && 'motion-safe:animate-spin'
++                )}
++              />
++              刷新额度
++            </>
++          )}
++        </div>
++        {!menu && <UsageDisplayToggle />}
++      </div>
++      <div className={cn(menu && 'max-h-[min(300px,42vh)] overflow-y-auto scrollbar-sleek')}>
++        {(menu ? accounts : pool?.pool)?.map((row) => {
++          const active = pool?.activeSlot === row.slot
++          if (row.status === 'signed-out') {
++            return (
++              <Button
++                key={row.slot}
++                type="button"
++                variant="ghost"
++                className="flex w-full justify-between px-3 text-xs"
++                disabled={!!pending}
++                onClick={onManage}
++              >
++                <span>#{row.slot} · 空位</span>
++                <span className="text-muted-foreground">添加账号</span>
++              </Button>
++            )
++          }
++          return item(
++            row.slot,
++            <SlotDetails row={row} active={active} switching={pending === row.slot} />,
++            active || !canSwitch(row),
++            active
++          )
++        })}
++      </div>
++      {!pool && <p className="px-3 text-xs text-muted-foreground">尚未读取到本地 Pi 账号池。</p>}
++
++      {error && (
++        <p role="alert" className="px-3 text-xs text-destructive">
++          {error}
++        </p>
++      )}
++      {pool && <GeminiWebHistory slot={pool.activeSlot} updatedAt={pool.updatedAt} />}
++      {item(
++        'auto',
++        <>
++          <Shuffle className="size-3.5" />
++          {pending === 'auto' ? '正在选号…' : '自动选号'}
++        </>,
++        !accounts.some((row) => row.status === 'ready')
++      )}
++      {menu && (
++        <>
++          <DropdownMenuSeparator />
++          {item(
++            'manage',
++            <>
++              {full ? <UsersRound className="size-3.5" /> : <UserPlus className="size-3.5" />}
++              {full ? '管理家庭组账号…' : '添加其他账户…'}
++              <span className="ml-auto text-muted-foreground tabular-nums">
++                {accounts.length}/6
++              </span>
++            </>
++          )}
++        </>
++      )}
++    </div>
++  )
++}
++
++export function GeminiWebSwitcherMenu({
++  provider,
++  triggerContent
++}: {
++  provider: ProviderRateLimits
++  triggerContent: React.ReactNode
++}): React.JSX.Element {
++  const [open, setOpen] = useState(false)
++  return (
++    <ProviderDetailsMenu
++      provider={provider}
++      asSubmenu
++      triggerContent={triggerContent}
++      ariaLabel="Gemini Web"
++      dialog={<GeminiWebAccountDialog open={open} onOpenChange={setOpen} />}
++    >
++      <GeminiWebSlots menu onManage={() => setOpen(true)} />
++    </ProviderDetailsMenu>
++  )
++}
+diff --git a/src/renderer/src/components/status-bar/accounts/provider-icons.tsx b/src/renderer/src/components/status-bar/accounts/provider-icons.tsx
+index 1f74d91e318df80df2f1374a8e1e9e43088929ac..74ba586688c275d5f63b58e44a40b78d4f824456 100644
+--- a/src/renderer/src/components/status-bar/accounts/provider-icons.tsx
++++ b/src/renderer/src/components/status-bar/accounts/provider-icons.tsx
+@@ -1,7 +1,22 @@
+ import React from 'react'
+ import { OpenCodeIcon } from '@/components/agent/icons/agent-icon-glyphs'
++import geminiWebIconUrl from '../../../../../shared/agent-icons/gemini.png?url'
+ import minimaxIconUrl from '../../../../../../resources/minimax-icon.svg?url'
+ 
++export function GeminiWebIcon({ size = 14 }: { size?: number }): React.JSX.Element {
++  return (
++    <img
++      src={geminiWebIconUrl}
++      alt=""
++      aria-hidden="true"
++      width={size}
++      height={size}
++      className="block shrink-0"
++      style={{ width: size, height: size }}
++    />
++  )
++}
++
+ export function OpenAIIcon({
+   size = 14,
+   className
+diff --git a/src/renderer/src/components/status-bar/composition/status-bar-provider-visibility.ts b/src/renderer/src/components/status-bar/composition/status-bar-provider-visibility.ts
+index fb6f3e7a6d6466fb8a0095646bd84c691e8ace8b..6a176515474044b84b04b54b2a59196f2c0de382 100644
+--- a/src/renderer/src/components/status-bar/composition/status-bar-provider-visibility.ts
++++ b/src/renderer/src/components/status-bar/composition/status-bar-provider-visibility.ts
+@@ -45,6 +45,7 @@ type UsageProviderSnapshots = {
+   muse?: ProviderRateLimits | null
+   deepseek?: ProviderRateLimits | null
+   mistralVibe?: ProviderRateLimits | null
++  geminiWeb?: ProviderRateLimits | null
+ }
+ 
+ type UsageProviderId = ProviderRateLimits['provider']
+@@ -78,7 +79,7 @@ export function isProviderConfigured(
+   }
+   // A refresh keeps the settled spend, which stays visible while it runs.
+   if (provider.status === 'fetching' && !hasUsageData(provider) && !provider.apiSpend) {
+-    return false
++    return provider.provider === 'gemini-web' && Boolean(provider.planType)
+   }
+   return true
+ }
+@@ -262,6 +263,7 @@ export function isUsageEmptyState(
+     isProviderSnapshotPending(providers.claude) ||
+     isProviderSnapshotPending(providers.codex) ||
+     isProviderSnapshotPending(providers.gemini) ||
++    (providers.geminiWeb !== undefined && isProviderSnapshotPending(providers.geminiWeb)) ||
+     isProviderSnapshotPending(providers.opencodeGo) ||
+     isProviderSnapshotPending(providers.kimi) ||
+     isProviderSnapshotPending(providers.minimax) ||
+@@ -283,6 +285,7 @@ export function isUsageEmptyState(
+     !isProviderConfigured(providers.claude) &&
+     !isProviderConfigured(providers.codex) &&
+     !isProviderConfigured(providers.gemini) &&
++    !isProviderConfigured(providers.geminiWeb) &&
+     !isProviderConfigured(providers.opencodeGo) &&
+     !isProviderConfigured(providers.kimi) &&
+     !isProviderConfigured(providers.minimax) &&
+@@ -302,6 +305,7 @@ export function isAnyUsageProviderFetching(providers: UsageProviderSnapshots): b
+     providers.claude,
+     providers.codex,
+     providers.opencodeGo,
++    providers.geminiWeb,
+     providers.kimi,
+     providers.antigravity,
+     providers.minimax,
+diff --git a/src/renderer/src/components/status-bar/composition/status-bar-visibility-items.tsx b/src/renderer/src/components/status-bar/composition/status-bar-visibility-items.tsx
+index c35421f1ece1c1c8a012cec5cf8772a171642ca9..87eccd4e4e828042da01178393d4dfa9bf2c199e 100644
+--- a/src/renderer/src/components/status-bar/composition/status-bar-visibility-items.tsx
++++ b/src/renderer/src/components/status-bar/composition/status-bar-visibility-items.tsx
+@@ -5,7 +5,7 @@ import type { TuiAgent } from '../../../../../shared/agent-launch/catalog/tui-ag
+ import type { RateLimitState } from '../../../../../shared/agent-usage/rate-limits/rate-limit-types'
+ import type { FeatureInteractionId } from '../../../../../shared/feature-education/interactions/feature-interaction-catalog'
+ import type { StatusBarItem } from '../../../../../shared/ui-chrome/ui-chrome-types'
+-import { ClaudeIcon, MiniMaxIcon, OpenAIIcon, OpenCodeGoIcon } from '../accounts/provider-icons'
++import { ClaudeIcon, GeminiWebIcon, MiniMaxIcon, OpenAIIcon, OpenCodeGoIcon } from '../accounts/provider-icons'
+ import {
+   isAntigravityStatusBarItemAvailable,
+   isStatusBarItemAvailable,
+@@ -51,6 +51,12 @@ export function statusBarVisibilityItems(
+       label: t('auto.components.status.bar.StatusBar.antigravityUsageMenu', 'Antigravity Usage'),
+       feature: 'usage-tracking'
+     },
++    {
++      id: 'gemini-web',
++      icon: <GeminiWebIcon size={14} />,
++      label: 'Gemini Web',
++      feature: 'usage-tracking'
++    },
+     {
+       id: 'opencode-go',
+       icon: <OpenCodeGoIcon size={14} />,
+diff --git a/src/renderer/src/components/status-bar/composition/use-status-bar-controller.ts b/src/renderer/src/components/status-bar/composition/use-status-bar-controller.ts
+index ed705d1978d9e786bc0d1739f28daf46c2864912..2db4601b61b1a68b89bd2d7bbf2ff4c4456fa12c 100644
+--- a/src/renderer/src/components/status-bar/composition/use-status-bar-controller.ts
++++ b/src/renderer/src/components/status-bar/composition/use-status-bar-controller.ts
+@@ -138,6 +138,7 @@ export function useStatusBarController(floatingTerminalOpen: boolean) {
+     cliUsage('claude', rateLimits.claude),
+     cliUsage('codex', rateLimits.codex),
+     cliUsage('gemini', rateLimits.gemini),
++    visibleUsage('gemini-web', rateLimits.geminiWeb),
+     antigravityAvailable ? visibleAntigravity : null,
+     // Credentials establish usage for providers without a CLI check, even when the CLI is absent from PATH.
+     visibleUsage('opencode-go', rateLimits.opencodeGo),
+diff --git a/src/renderer/src/components/status-bar/usage/StatusBarProviderSegment.tsx b/src/renderer/src/components/status-bar/usage/StatusBarProviderSegment.tsx
+index 1f603283155bb4635faf4aaacc91be64c81d17e3..75d73cf4bd526b78407243f7a1d12c43f551773e 100644
+--- a/src/renderer/src/components/status-bar/usage/StatusBarProviderSegment.tsx
++++ b/src/renderer/src/components/status-bar/usage/StatusBarProviderSegment.tsx
+@@ -139,6 +139,8 @@ function getProviderLetter(provider: ProviderRateLimits['provider']): string {
+       return 'C'
+     case 'gemini':
+       return 'G'
++    case 'gemini-web':
++      return 'W'
+     case 'opencode-go':
+       return 'O'
+     case 'kimi':
+diff --git a/src/renderer/src/components/status-bar/usage/StatusBarUsageMenuPanel.tsx b/src/renderer/src/components/status-bar/usage/StatusBarUsageMenuPanel.tsx
+index c1bf3d568478dd91840b234723a473d5a46af1d4..721be2549d5f9b352da59e90d7b6e59d371b0637 100644
+--- a/src/renderer/src/components/status-bar/usage/StatusBarUsageMenuPanel.tsx
++++ b/src/renderer/src/components/status-bar/usage/StatusBarUsageMenuPanel.tsx
+@@ -1,8 +1,10 @@
+ import React from 'react'
++import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+ import { useTranslate } from '@/i18n/use-translate'
+ import { UsageRosterPanel } from './UsageRosterPanel'
+ import { ClaudeSwitcherMenu } from '../accounts/ClaudeSwitcherMenu'
+ import { CodexSwitcherMenu } from '../accounts/CodexSwitcherMenu'
++import { GeminiWebSwitcherMenu } from '../accounts/GeminiWebSwitcherMenu'
+ import { AntigravitySwitcherMenu } from '../accounts/AntigravitySwitcherMenu'
+ import { ProviderDetailsMenu } from './ProviderDetailsMenu'
+ import { isOwnerNotSetUpPlaceholder } from './owner-usage-rate-limits'
+@@ -86,6 +88,9 @@ export function StatusBarUsageMenuPanel({
+             />
+           )
+         }
++        if (p.provider === 'gemini-web' && !remoteOwner && !isWebClientLocation()) {
++          return <GeminiWebSwitcherMenu provider={p} triggerContent={rowNode} />
++        }
+         if (p.provider === 'antigravity') {
+           return (
+             <AntigravitySwitcherMenu
+diff --git a/src/renderer/src/components/status-bar/usage/owner-usage-rate-limits.test.ts b/src/renderer/src/components/status-bar/usage/owner-usage-rate-limits.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..2073c03c8b5771070eff8a962c26614df9044683
+--- /dev/null
++++ b/src/renderer/src/components/status-bar/usage/owner-usage-rate-limits.test.ts
+@@ -0,0 +1,181 @@
++import { describe, expect, it } from 'vitest'
++import { accountOwnerFor } from '@/runtime/provider-accounts/ownership/wsl-host-account-owner'
++import type {
++  ProviderRateLimits,
++  RateLimitState
++} from '../../../../../shared/agent-usage/rate-limits/rate-limit-types'
++import { createEmptyRateLimitState } from '../../../../../shared/agent-usage/rate-limits/rate-limit-state-factory'
++import { usageAreaSurface } from '../../../../../shared/agent-usage/display/usage-machine'
++import {
++  buildStatusBarUsageSettings,
++  isUsageEmptyState
++} from '../composition/status-bar-provider-visibility'
++import {
++  isOwnerReturnToLocal,
++  mapProviders,
++  resolveOwnerUsageRateLimits
++} from './owner-usage-rate-limits'
++
++function settledUnavailable(provider: ProviderRateLimits['provider']): ProviderRateLimits {
++  return {
++    provider,
++    session: null,
++    weekly: null,
++    updatedAt: 1,
++    error: null,
++    status: 'unavailable'
++  }
++}
++
++function settledUnavailableRateLimits(): RateLimitState {
++  return createEmptyRateLimitState(
++    mapProviders((key) =>
++      settledUnavailable(
++        key === 'geminiWeb'
++          ? 'gemini-web'
++          : key === 'opencodeGo'
++            ? 'opencode-go'
++            : key === 'mistralVibe'
++              ? 'mistral-vibe'
++              : key
++      )
++    )
++  )
++}
++
++function omitKeys<K extends keyof RateLimitState>(
++  state: RateLimitState,
++  keys: readonly K[]
++): RateLimitState {
++  const copy = { ...state }
++  for (const key of keys) {
++    Reflect.deleteProperty(copy, key)
++  }
++  return copy
++}
++
++it('treats only a remote-to-local owner change as a return to this device', () => {
++  const local = accountOwnerFor({ kind: 'local' }, null)
++  const remote = accountOwnerFor({ kind: 'environment', environmentId: 'mini' }, null)
++  const otherRemote = accountOwnerFor({ kind: 'environment', environmentId: 'studio' }, null)
++  const wsl = accountOwnerFor({ kind: 'environment', environmentId: 'wsl' }, 'Ubuntu')
++
++  expect(isOwnerReturnToLocal(remote, local)).toBe(true)
++  expect(isOwnerReturnToLocal(local, local)).toBe(false)
++  expect(isOwnerReturnToLocal(local, remote)).toBe(false)
++  expect(isOwnerReturnToLocal(remote, otherRemote)).toBe(false)
++  expect(isOwnerReturnToLocal(remote, null)).toBe(false)
++  expect(isOwnerReturnToLocal(null, local)).toBe(false)
++  expect(isOwnerReturnToLocal(remote, wsl)).toBe(false)
++  expect(isOwnerReturnToLocal(wsl, local)).toBe(false)
++})
++
++describe('resolveOwnerUsageRateLimits older remote snapshot compatibility', () => {
++  it('settles provider fields omitted by older remote hosts as unavailable so the setup prompt still shows', () => {
++    const olderRemote = omitKeys(settledUnavailableRateLimits(), [
++      'mistralVibe',
++      'deepseek',
++      'geminiWeb'
++    ])
++    const resolved = resolveOwnerUsageRateLimits(createEmptyRateLimitState(), {
++      kind: 'remote',
++      ownerLabel: 'Build Box',
++      rateLimits: olderRemote
++    })
++
++    expect(resolved.mistralVibe).toEqual({
++      provider: 'mistral-vibe',
++      session: null,
++      weekly: null,
++      updatedAt: 0,
++      error: null,
++      status: 'unavailable'
++    })
++    expect(resolved.deepseek?.status).toBe('unavailable')
++    expect(resolved.geminiWeb?.status).toBe('unavailable')
++
++    const usageSettings = buildStatusBarUsageSettings({
++      rateLimits: resolved,
++      settings: null,
++      remoteOwned: true,
++      isWslOwner: false,
++      detectedAgentIds: null
++    })
++    const empty = isUsageEmptyState(resolved, usageSettings)
++    expect(empty).toBe(true)
++    expect(usageAreaSurface({ pickedMachine: null, empty, hasMeters: false })).toBe('empty')
++  })
++
++  it('does not add not-set-up placeholders for providers omitted by an older remote host', () => {
++    const localWithGemini = createEmptyRateLimitState({
++      gemini: {
++        provider: 'gemini',
++        session: { usedPercent: 25, windowMinutes: 300, resetsAt: null, resetDescription: null },
++        weekly: null,
++        updatedAt: 100,
++        error: null,
++        status: 'ok'
++      }
++    })
++    const olderRemote = omitKeys(settledUnavailableRateLimits(), ['gemini', 'mistralVibe'])
++    const resolved = resolveOwnerUsageRateLimits(localWithGemini, {
++      kind: 'remote',
++      ownerLabel: 'Older Host',
++      rateLimits: olderRemote
++    })
++
++    expect(resolved.gemini?.status).toBe('unavailable')
++    expect(resolved.gemini?.usageMetadata?.ownerNotSetUp).toBeUndefined()
++    expect(resolved.mistralVibe?.status).toBe('unavailable')
++  })
++
++  it('keeps an explicit null slot from a current remote host pending so setup does not flash early', () => {
++    const currentRemotePendingVibe = {
++      ...settledUnavailableRateLimits(),
++      mistralVibe: null
++    }
++    const resolved = resolveOwnerUsageRateLimits(createEmptyRateLimitState(), {
++      kind: 'remote',
++      ownerLabel: 'Current Host',
++      rateLimits: currentRemotePendingVibe
++    })
++
++    expect(resolved.mistralVibe).toBeNull()
++
++    const usageSettings = buildStatusBarUsageSettings({
++      rateLimits: resolved,
++      settings: null,
++      remoteOwned: true,
++      isWslOwner: false,
++      detectedAgentIds: null
++    })
++    const empty = isUsageEmptyState(resolved, usageSettings)
++    expect(empty).toBe(false)
++    expect(usageAreaSurface({ pickedMachine: null, empty, hasMeters: false })).toBe('none')
++  })
++
++  it('keeps remote-pending loading and settles omitted fields on lastKnown unverifiable snapshots', () => {
++    const pending = resolveOwnerUsageRateLimits(createEmptyRateLimitState(), {
++      kind: 'remote-pending'
++    })
++    const pendingSettings = buildStatusBarUsageSettings({
++      rateLimits: pending,
++      settings: null,
++      remoteOwned: true,
++      isWslOwner: false,
++      detectedAgentIds: null
++    })
++    expect(pending.mistralVibe?.status).toBe('fetching')
++    expect(isUsageEmptyState(pending, pendingSettings)).toBe(false)
++
++    const olderLastKnown = omitKeys(settledUnavailableRateLimits(), ['mistralVibe'])
++    const unverifiable = resolveOwnerUsageRateLimits(createEmptyRateLimitState(), {
++      kind: 'remote-unverifiable',
++      ownerLabel: 'Build Box',
++      reason: 'unreachable',
++      lastKnown: olderLastKnown
++    })
++    expect(unverifiable.mistralVibe?.status).toBe('unavailable')
++    expect(unverifiable.mistralVibe?.usageMetadata?.unverifiableOwner).toBeUndefined()
++  })
++})
+diff --git a/src/renderer/src/components/status-bar/usage/owner-usage-rate-limits.ts b/src/renderer/src/components/status-bar/usage/owner-usage-rate-limits.ts
+index c3703861241bddd78079ce3e635a0348ac4b6e31..a8cf159225702a09609ffd2a51e0285cbb0e6d9e 100644
+--- a/src/renderer/src/components/status-bar/usage/owner-usage-rate-limits.ts
++++ b/src/renderer/src/components/status-bar/usage/owner-usage-rate-limits.ts
+@@ -45,6 +45,7 @@ const USAGE_PROVIDER_IDS: Record<UsageProviderKey, ProviderRateLimits['provider'
+   claude: 'claude',
+   codex: 'codex',
+   gemini: 'gemini',
++  geminiWeb: 'gemini-web',
+   opencodeGo: 'opencode-go',
+   kimi: 'kimi',
+   minimax: 'minimax',
+diff --git a/src/renderer/src/components/status-bar/usage/provider-usage-labels.tsx b/src/renderer/src/components/status-bar/usage/provider-usage-labels.tsx
+index 2ae049619a822ea3c6c49fc9989f488f86638210..28eb66f14c064a5027785a59c4078ec0e5779f01 100644
+--- a/src/renderer/src/components/status-bar/usage/provider-usage-labels.tsx
++++ b/src/renderer/src/components/status-bar/usage/provider-usage-labels.tsx
+@@ -13,7 +13,13 @@ import {
+   type UsageWindowSection
+ } from '../../../../../shared/agent-usage/display/usage-provider-windows'
+ import { AgentIcon } from '@/components/agent/icons/AgentIcon'
+-import { ClaudeIcon, MiniMaxIcon, OpenAIIcon, OpenCodeGoIcon } from '../accounts/provider-icons'
++import {
++  ClaudeIcon,
++  GeminiWebIcon,
++  MiniMaxIcon,
++  OpenAIIcon,
++  OpenCodeGoIcon
++} from '../accounts/provider-icons'
+ import { translate } from '@/i18n/i18n'
+ import type { Translate } from '@/i18n/use-translate'
+ import { formatCompactResetDuration, formatWindowLabel } from './rate-limit-window-localized-label'
+@@ -78,6 +84,9 @@ export function ProviderIcon({
+   provider: string
+   size?: number
+ }): React.JSX.Element {
++  if (provider === 'gemini-web') {
++    return <GeminiWebIcon size={size} />
++  }
+   if (provider === 'codex') {
+     return <OpenAIIcon size={size} />
+   }
+diff --git a/src/renderer/src/components/status-bar/usage/usage-provider-settings-target.ts b/src/renderer/src/components/status-bar/usage/usage-provider-settings-target.ts
+index 844759c807c32b4ddcaf10c201255cbfc8072a91..f8fc27e889aea838930fb29841a54bd5cfc7dffc 100644
+--- a/src/renderer/src/components/status-bar/usage/usage-provider-settings-target.ts
++++ b/src/renderer/src/components/status-bar/usage/usage-provider-settings-target.ts
+@@ -11,6 +11,8 @@ export function getUsageProviderAccountsSectionId(
+       return 'accounts-codex'
+     case 'gemini':
+       return 'accounts-gemini'
++    case 'gemini-web':
++      return 'accounts-gemini-web'
+     case 'opencode-go':
+       return 'accounts-opencode-go'
+     case 'minimax':
+diff --git a/src/renderer/src/web/preload-api/agents/web-rate-limits-api.ts b/src/renderer/src/web/preload-api/agents/web-rate-limits-api.ts
+index e52991485aa8be3485ae7bb80c4497c0fabb3a5e..3a4291f6b5688af86cf2d609bfa6ea25c19d8ce2 100644
+--- a/src/renderer/src/web/preload-api/agents/web-rate-limits-api.ts
++++ b/src/renderer/src/web/preload-api/agents/web-rate-limits-api.ts
+@@ -322,6 +322,17 @@ export function createRateLimitsApi(): NonNullable<Partial<PreloadApi>['rateLimi
+     fetchInactiveAntigravityAccounts: async () => {},
+     refreshGrok: () => readRateLimits(true, 'grok'),
+     refreshKimi: () => readRateLimits(true, 'kimi'),
++    refreshGeminiWeb: () => readRateLimits(true),
++    switchGeminiWebSlot: () =>
++      Promise.reject(new Error('Gemini Web switching requires the local desktop')),
++    startGeminiWebLogin: () =>
++      Promise.reject(new Error('Gemini Web accounts require the local desktop')),
++    getGeminiWebLogin: () => Promise.resolve(null),
++    submitGeminiWebLoginCallback: () =>
++      Promise.reject(new Error('Gemini Web accounts require the local desktop')),
++    cancelGeminiWebLogin: () => Promise.resolve(null),
++    logoutGeminiWebSlot: () =>
++      Promise.reject(new Error('Gemini Web accounts require the local desktop')),
+     refreshCursor: () => readRateLimits(true, 'cursor'),
+     refreshCopilot: () => readRateLimits(true, 'copilot'),
+     refreshOpenCodeGo: () => readRateLimits(true, 'opencode-go'),
+diff --git a/src/renderer/src/web/preload-api/preferences/web-status-bar-compat.ts b/src/renderer/src/web/preload-api/preferences/web-status-bar-compat.ts
+index bdfe2dc75fff434e15458d04a401b625a4251e22..50b460944891024fc0a18029bb413061952cc462 100644
+--- a/src/renderer/src/web/preload-api/preferences/web-status-bar-compat.ts
++++ b/src/renderer/src/web/preload-api/preferences/web-status-bar-compat.ts
+@@ -23,6 +23,7 @@ const DEFAULT_ON_STATUS_BAR_ENTRIES = [
+   ['_museStatusBarDefaultAdded', 'muse'],
+   ['_deepseekStatusBarDefaultAdded', 'deepseek'],
+   ['_mistralVibeStatusBarDefaultAdded', 'mistral-vibe'],
++  ['_geminiWebStatusBarDefaultAdded', 'gemini-web'],
+   ['_gitBlameStatusBarDefaultAdded', 'git-blame']
+ ] as const satisfies readonly (readonly [DefaultOnStatusBarFlag, StatusBarItem])[]
+ 
+@@ -56,6 +57,7 @@ const LEGACY_BASELINE_STATUS_BAR_ITEMS: ReadonlySet<string> = new Set<StatusBarI
+ 
+ // Reverse chronological order so downgraded hosts recover without dropping older supported items.
+ const RECENT_STATUS_BAR_ITEMS_NEWEST_FIRST: readonly StatusBarItem[] = [
++  'gemini-web',
+   'mistral-vibe',
+   'gemini',
+   'copilot'
+diff --git a/src/shared/agent-usage/display/usage-provider-windows.ts b/src/shared/agent-usage/display/usage-provider-windows.ts
+index 0847c91b176cac8d4fb3f115952f35f854fc1ebc..a807a4000e0473708a7a7a7cd97f07fda87a6347 100644
+--- a/src/shared/agent-usage/display/usage-provider-windows.ts
++++ b/src/shared/agent-usage/display/usage-provider-windows.ts
+@@ -35,6 +35,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+   claude: 'Claude',
+   codex: 'Codex',
+   gemini: 'Gemini',
++  'gemini-web': 'Gemini Web',
+   'opencode-go': 'OpenCode Go',
+   kimi: 'Kimi',
+   minimax: 'MiniMax',
+diff --git a/src/shared/agent-usage/rate-limits/rate-limit-state-factory.ts b/src/shared/agent-usage/rate-limits/rate-limit-state-factory.ts
+index 7e6d406fa3e56e184face457e1da32b9db62deac..930bee5098deeb9d9ea0d1777e3a32f7d997122b 100644
+--- a/src/shared/agent-usage/rate-limits/rate-limit-state-factory.ts
++++ b/src/shared/agent-usage/rate-limits/rate-limit-state-factory.ts
+@@ -6,6 +6,7 @@ export function createEmptyRateLimitState(overrides: Partial<RateLimitState> = {
+     claude: null,
+     codex: null,
+     gemini: null,
++    geminiWeb: null,
+     opencodeGo: null,
+     kimi: null,
+     minimax: null,
+diff --git a/src/shared/agent-usage/rate-limits/rate-limit-types.ts b/src/shared/agent-usage/rate-limits/rate-limit-types.ts
+index 8889661669c2c8d09b6a867042b42a35a698edac..37d61ec2d586462ae78527432dc87e90dcdf5fc3 100644
+--- a/src/shared/agent-usage/rate-limits/rate-limit-types.ts
++++ b/src/shared/agent-usage/rate-limits/rate-limit-types.ts
+@@ -147,6 +147,7 @@ export type ProviderRateLimits = {
+     | 'claude'
+     | 'codex'
+     | 'gemini'
++    | 'gemini-web'
+     | 'opencode-go'
+     | 'kimi'
+     | 'minimax'
+@@ -276,10 +277,48 @@ export type CopilotAccountStatus = {
+   error: string | null
+ }
+ 
++export const GEMINI_WEB_SLOTS = [1, 2, 3, 4, 5, 6] as const
++export type GeminiWebSlot = (typeof GEMINI_WEB_SLOTS)[number]
++export type GeminiWebLoginFlowState = {
++  flowId: string
++  slot: GeminiWebSlot
++  state: 'starting' | 'pending' | 'finalizing' | 'completed' | 'failed' | 'expired' | 'cancelled'
++  authorizationUrl: string | null
++  expiresAt: number | null
++  plan: string | null
++  duplicateSlot: GeminiWebSlot | null
++  errorCode: string | null
++  errorMessage: string | null
++}
++export type GeminiWebTarget = GeminiWebSlot | 'auto'
++export type GeminiWebPoolSummary = {
++  activeSlot: GeminiWebSlot
++  updatedAt: number
++  pool: {
++    slot: GeminiWebSlot
++    plan: string | null
++    status:
++      | 'ready'
++      | 'signed-out'
++      | 'terms'
++      | 'unavailable'
++      | 'cooldown'
++      | 'exhausted'
++      | 'unsupported'
++    current: RateLimitWindow | null
++    weekly: RateLimitWindow | null
++    updatedAt: number | null
++    cooldownUntil: number | null
++    stale: boolean
++  }[]
++}
++
+ export type RateLimitState = {
+   claude: ProviderRateLimits | null
+   codex: ProviderRateLimits | null
+   gemini: ProviderRateLimits | null
++  geminiWeb: ProviderRateLimits | null
++  geminiWebPool?: GeminiWebPoolSummary | null
+   opencodeGo: ProviderRateLimits | null
+   kimi: ProviderRateLimits | null
+   minimax: ProviderRateLimits | null
+diff --git a/src/shared/orca-profiles/persisted-ui-state-types.ts b/src/shared/orca-profiles/persisted-ui-state-types.ts
+index 3dbe692bd7d9ac03eb979d5c350170030fb074da..40efbdf65fc87b9298aa18c3c0e5bca5e86f772e 100644
+--- a/src/shared/orca-profiles/persisted-ui-state-types.ts
++++ b/src/shared/orca-profiles/persisted-ui-state-types.ts
+@@ -203,6 +203,7 @@ export type PersistedUIState = {
+   _deepseekStatusBarDefaultAdded?: boolean
+   /** One-shot migration flag for adding the default-on Mistral Vibe status item. */
+   _mistralVibeStatusBarDefaultAdded?: boolean
++  _geminiWebStatusBarDefaultAdded?: boolean
+   /** One-shot migration flag for adding the default-on Git blame status item. */
+   _gitBlameStatusBarDefaultAdded?: boolean
+   statusBarItems: StatusBarItem[]
+diff --git a/src/shared/rpc-contract/client-ui/client-ui-status-bar-params.ts b/src/shared/rpc-contract/client-ui/client-ui-status-bar-params.ts
+index 4d31078c11bede25bbcd91fd472b959e1abfe63c..59a4179312e87b573b844dc844500c80083b6f4e 100644
+--- a/src/shared/rpc-contract/client-ui/client-ui-status-bar-params.ts
++++ b/src/shared/rpc-contract/client-ui/client-ui-status-bar-params.ts
+@@ -6,6 +6,7 @@ const STATUS_BAR_ITEM_VALUES = [
+   'claude',
+   'codex',
+   'gemini',
++  'gemini-web',
+   'antigravity',
+   'opencode-go',
+   'kimi',
+@@ -37,6 +38,7 @@ const StatusBarUsageFormat = lazyZodSchema(() =>
+         claude: z.string().optional(),
+         codex: z.string().optional(),
+         gemini: z.string().optional(),
++        'gemini-web': z.string().optional(),
+         'opencode-go': z.string().optional(),
+         kimi: z.string().optional(),
+         minimax: z.string().optional(),
+@@ -82,6 +84,7 @@ export const ClientUiStatusBarFields = {
+   _museStatusBarDefaultAdded: OptionalBoolean,
+   _deepseekStatusBarDefaultAdded: OptionalBoolean,
+   _mistralVibeStatusBarDefaultAdded: OptionalBoolean,
++  _geminiWebStatusBarDefaultAdded: OptionalBoolean,
+   _gitBlameStatusBarDefaultAdded: OptionalBoolean,
+   statusBarVisible: OptionalBoolean,
+   usagePercentageDisplay: lazyZodSchema(() => z.enum(['used', 'remaining']).optional()),
+diff --git a/src/shared/status-bar/status-bar-defaults.ts b/src/shared/status-bar/status-bar-defaults.ts
+index 7ff2f191f1c1791cbfe96e7d445b7d651a365833..c28e451328760f3432895e9571212794a6d39df3 100644
+--- a/src/shared/status-bar/status-bar-defaults.ts
++++ b/src/shared/status-bar/status-bar-defaults.ts
+@@ -5,6 +5,7 @@ export const DEFAULT_STATUS_BAR_ITEMS: StatusBarItem[] = [
+   'claude',
+   'codex',
+   'gemini',
++  'gemini-web',
+   'antigravity',
+   'opencode-go',
+   'kimi',
+@@ -26,6 +27,7 @@ export const DEFAULT_STATUS_BAR_ITEMS: StatusBarItem[] = [
+ const DEFAULT_ON_STATUS_BAR_ITEMS = [
+   ['_portsStatusBarDefaultAdded', 'ports'],
+   ['_kimiStatusBarDefaultAdded', 'kimi'],
++  ['_geminiWebStatusBarDefaultAdded', 'gemini-web'],
+   ['_minimaxStatusBarDefaultAdded', 'minimax'],
+   ['_antigravityStatusBarDefaultRestored', 'antigravity'],
+   ['_grokStatusBarDefaultAdded', 'grok'],
+diff --git a/src/shared/status-bar/status-bar-usage-format.ts b/src/shared/status-bar/status-bar-usage-format.ts
+index d1611b9b6d369cbce5b3839301ed5e0039fb8c7d..bbde7ae7d66743693d2f245482e983a31f606988 100644
+--- a/src/shared/status-bar/status-bar-usage-format.ts
++++ b/src/shared/status-bar/status-bar-usage-format.ts
+@@ -7,6 +7,7 @@ const STATUS_BAR_USAGE_PROVIDERS: ReadonlySet<string> = new Set<StatusBarUsagePr
+   'claude',
+   'codex',
+   'gemini',
++  'gemini-web',
+   'opencode-go',
+   'kimi',
+   'minimax',
+diff --git a/src/shared/ui-chrome/ui-chrome-types.ts b/src/shared/ui-chrome/ui-chrome-types.ts
+index 55524b77c872c9401c2755d52a8a99562b9e0d2e..169f42477929c8780d1cbd43924bbe9750aa57dd 100644
+--- a/src/shared/ui-chrome/ui-chrome-types.ts
++++ b/src/shared/ui-chrome/ui-chrome-types.ts
+@@ -60,6 +60,7 @@ export type StatusBarItem =
+   | 'claude'
+   | 'codex'
+   | 'gemini'
++  | 'gemini-web'
+   | 'antigravity'
+   | 'opencode-go'
+   | 'kimi'
+diff --git a/src/shared/wsl-move/wsl-move-ui-dispositions.ts b/src/shared/wsl-move/wsl-move-ui-dispositions.ts
+index 32ee0c08a9e0e62d4142cde73bc41e075d00563d..b1e0510c89dfa75697504920a95636cdd31944c2 100644
+--- a/src/shared/wsl-move/wsl-move-ui-dispositions.ts
++++ b/src/shared/wsl-move/wsl-move-ui-dispositions.ts
+@@ -240,6 +240,7 @@ export const UI_STATE_GLOBAL_FIELDS = [
+   '_kimiStatusBarDefaultAdded',
+   '_minimaxStatusBarDefaultAdded',
+   '_mistralVibeStatusBarDefaultAdded',
++  '_geminiWebStatusBarDefaultAdded',
+   '_museStatusBarDefaultAdded',
+   '_portsStatusBarDefaultAdded',
+   '_sortBySmartMigrated',
