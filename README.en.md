@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Orca 1.4.327](https://img.shields.io/badge/Orca-1.4.327-4358a8)](https://github.com/stablyai/orca/releases/tag/v1.4.327) [![Node.js 24.15+](https://img.shields.io/badge/Node.js-24.15%2B-15846f)](https://nodejs.org/en/download) [![MIT](https://img.shields.io/badge/License-MIT-2468ac)](LICENSE)
+[![Orca 1.4.329](https://img.shields.io/badge/Orca-1.4.329-4358a8)](https://github.com/stablyai/orca/releases/tag/v1.4.329) [![Node.js 24.15+](https://img.shields.io/badge/Node.js-24.15%2B-15846f)](https://nodejs.org/en/download) [![MIT](https://img.shields.io/badge/License-MIT-2468ac)](LICENSE)
 
 [ZIP](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip) · [Guided setup](#guided-setup) · [Manual setup](#manual-setup) · [Help](#troubleshooting)
 
@@ -122,7 +122,7 @@ If Orca returns `approval_required` (exit 3), review the requested permissions, 
 
 Enable the plugin. Click **Gemini Web** in the status bar and select **立即刷新** (refresh now). Confirm the active slot and both quota windows. The optional [native usage menu patch](native/README.md) is only for people building Orca from source.
 
-Keep Pi Web Meter enabled across desktop updates. The optional native patch selects Orca 1.4.324 or 1.4.327 by source commit.
+Keep Pi Web Meter enabled across desktop updates. The optional native patch selects Orca 1.4.324, 1.4.327 or 1.4.329 by source commit.
 
 ## Troubleshooting
 

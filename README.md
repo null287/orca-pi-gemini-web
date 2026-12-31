@@ -8,7 +8,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Orca 1.4.327](https://img.shields.io/badge/Orca-1.4.327-4358a8)](https://github.com/stablyai/orca/releases/tag/v1.4.327) [![Node.js 24.15+](https://img.shields.io/badge/Node.js-24.15%2B-15846f)](https://nodejs.org/en/download) [![MIT](https://img.shields.io/badge/License-MIT-2468ac)](LICENSE)
+[![Orca 1.4.329](https://img.shields.io/badge/Orca-1.4.329-4358a8)](https://github.com/stablyai/orca/releases/tag/v1.4.329) [![Node.js 24.15+](https://img.shields.io/badge/Node.js-24.15%2B-15846f)](https://nodejs.org/en/download) [![MIT](https://img.shields.io/badge/License-MIT-2468ac)](LICENSE)
 
 [下载](https://github.com/null287/orca-pi-gemini-web/archive/refs/heads/main.zip) · [让 Orca 帮你装](#让-orca-帮你装) · [手动安装](#手动安装) · [排错](#常见问题)
 
@@ -141,7 +141,7 @@ orca plugin install "$plugin" --environment local
 
 启用插件后，点击工作区底栏的 **Gemini Web → 立即刷新**。看到当前槽位和两个额度窗口，安装就完成了。需要「所有智能体」里的原生菜单？那是[可选的源码补丁](native/README.md)，普通安装可以跳过。
 
-更新 Orca 时建议保留独立面板。可选原生补丁支持 1.4.324 和 1.4.327，脚本按提交自动选择。
+更新 Orca 时建议保留独立面板。可选原生补丁支持 1.4.324、1.4.327 和 1.4.329，脚本按提交自动选择。
 
 ## 常见问题
 

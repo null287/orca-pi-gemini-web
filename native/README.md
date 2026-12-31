@@ -4,7 +4,7 @@
 
 常规安装使用独立的 Pi Web Meter 插件。保留已启用的插件，官方桌面程序升级后仍可通过底栏查看额度。若看不到读数，先确认插件已启用，再点「立即刷新」核对两个窗口。不要重复登录或覆盖原有数据目录。
 
-自行构建 Orca 时，可以在「使用量 → 所有智能体」中加入 Gemini Web，查看双额度、切换账号及查看近期变化。脚本根据源码提交选择 [1.4.324](https://github.com/stablyai/orca/tree/d785a30f152398afcc3be6f59f7c3c41b3a38d4c) 或 [1.4.327](https://github.com/stablyai/orca/tree/34283ef696c52425cdcc9b72a966585890ca8aef) 补丁。1.4.327 沿用新版的显示开关。其他提交会在写入前停止，独立插件仍可单独使用。官方更新不会自动保留自行构建的原生菜单。
+自行构建 Orca 时，可以在「使用量 → 所有智能体」中加入 Gemini Web，查看双额度、切换账号及查看近期变化。脚本根据源码提交选择 [1.4.324](https://github.com/stablyai/orca/tree/d785a30f152398afcc3be6f59f7c3c41b3a38d4c)、[1.4.327](https://github.com/stablyai/orca/tree/34283ef696c52425cdcc9b72a966585890ca8aef) 或 [1.4.329](https://github.com/stablyai/orca/tree/5295be1d143c49f3fa2756b27820b05b69a9fdff) 补丁。1.4.329 使用上游的共享用量通道清单，保留原有的七个 Gemini Web 调用和 WSL 启动后的刷新行为。其他提交会在写入前停止，独立插件仍可单独使用。官方更新不会自动保留自行构建的原生菜单。
 
 ## 先检查，再应用
 

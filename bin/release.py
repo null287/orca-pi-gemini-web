@@ -15,7 +15,7 @@ bin/doctor.mjs bin/launch.mjs bin/setup.mjs bin/release.py
 lib/paths.mjs
 bridge/accounts.mjs bridge/index.mjs bridge/pool.mjs bridge/provider-stream.mjs bridge/quota.mjs
 docs/accounts.md docs/panel.md docs/provider.md
-native/LICENSE.orca native/README.md native/orca-1.4.324.patch native/orca-1.4.327.patch native/patch.mjs
+native/LICENSE.orca native/README.md native/orca-1.4.324.patch native/orca-1.4.327.patch native/orca-1.4.329.patch native/patch.mjs
 quota-plugin/orca-plugin.json
 quota-plugin/src/panel.check.ts quota-plugin/src/panel.test.tsx quota-plugin/src/panel.tsx
 quota-plugin/src/protocol.ts quota-plugin/src/quota.ts quota-plugin/src/shared.ts quota-plugin/src/worker.ts

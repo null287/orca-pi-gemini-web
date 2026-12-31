@@ -144,3 +144,19 @@ test('rejects a dirty source checkout', async () => {
   assert.equal(calls.some((args) => args[1] === 'apply'), false)
   assert.equal(output.length, 0)
 })
+
+test('1.4.329 selects the shared IPC registry patch for check, apply and reverse', async () => {
+  const patch = join(projectRoot, 'native', 'orca-1.4.329.patch')
+  for (const action of ['check', 'apply', 'reverse']) {
+    const {calls,output} = await runPatch(action, {head:'5295be1d143c49f3fa2756b27820b05b69a9fdff'})
+    assert.equal(output[0], 'OK 1.4.329 ' + action)
+    const invocations = calls.filter(args=>args[1]==='apply')
+    assert.equal(invocations.length, action==='check' ? 1 : 2)
+    assert.equal(invocations[0].includes('--check'),true)
+    if (action!=='check') assert.equal(invocations[1].includes('--check'),false)
+    for (const args of invocations) {
+      assert.equal(args.at(-1),patch)
+      assert.equal(args.includes('--reverse'),action==='reverse')
+    }
+  }
+})
